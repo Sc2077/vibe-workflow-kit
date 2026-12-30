@@ -1,0 +1,14 @@
+version: 1
+# 进入这些前缀下的文件写入会触发编码门禁：必须处于 S5 且前置完成，或已有用户确认的 override
+code_roots:
+  - "{{CODE_ROOT}}"
+# 前端代码根（仅用于提示/Skill 参考，门禁同样按 code_roots 处理）
+frontend_roots:
+  - "{{FRONTEND_ROOT}}"
+# 命中这些通配符的写入会逐次弹窗要求用户确认（隐私/记忆写入/评分规则等敏感改动）
+confirm_sensitive_globs:
+  - "*memory*"
+  - "*scoring*"
+  - "*privacy*"
+  - "*rubric*"
+  - "*prompt*"

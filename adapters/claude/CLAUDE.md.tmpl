@@ -1,0 +1,13 @@
+# {{PROJECT_NAME}} — Claude Code 入口
+
+> 本项目采用 S0–S8 阶段门禁工作流。完整硬规则见项目根 `AGENTS.md`，阶段清单见 `project/workflow.md`。
+
+## 首轮必做
+
+1. 读取 `AGENTS.md` 与 `project/workflow.md` 当前阶段清单；
+2. 运行 `python scripts/workflow_gate.py status`，以输出为唯一权威阶段信息；
+3. 不凭历史文档或记忆推进阶段；人工门必须由用户确认。
+
+## 等价能力配置
+
+如果当前工具支持 hooks，参照 `adapters/workbuddy/settings.json.tmpl` 在 `.claude/settings.json` 中配置 `SessionStart` / `UserPromptSubmit` / `PreToolUse`；如不支持，按 `AGENTS.md` 降级为每次写入与阶段操作前手动运行 `status`，并用 `approve` / `advance` 等 CLI 门禁兜底。

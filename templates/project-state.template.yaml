@@ -1,0 +1,47 @@
+kit_version: 1
+project_name: {{PROJECT_NAME}}
+profile: standard
+current_stage: S1
+current_iteration: 1
+updated_at: {{UPDATED_AT}}
+next_action: "S1 需求与验收标准：阅读 project/inputs/ 输入，按 project/workflow.md 起草 project/prd/PRD.md（含 R-xxx 与 AC-xxx-x、明确不做项）"
+stages:
+  S0:
+    status: done
+    approved_by: machine
+  S1:
+    status: doing
+  S2:
+    status: todo
+  S3:
+    status: todo
+  S4:
+    status: todo
+  S5:
+    status: todo
+  S6:
+    status: todo
+  S7:
+    status: todo
+  S8:
+    status: todo
+freezes:
+  prd:
+    frozen: false
+    paths:
+      - project/prd/PRD.md
+  contract:
+    frozen: false
+    paths:
+      - project/contracts/api.md
+      - project/contracts/data-model.md
+  ui_baseline:
+    frozen: false
+    paths:
+      - project/architecture/ui-baseline.md
+reviews:
+  latest: null
+pending_doc_sync: []
+overrides: []
+blockers: []
+changes: []

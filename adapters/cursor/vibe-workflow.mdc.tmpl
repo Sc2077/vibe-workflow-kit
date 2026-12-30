@@ -1,0 +1,16 @@
+---
+description: vibe-workflow S0–S8 阶段门禁规则入口
+globs: *
+alwaysApply: true
+---
+
+# vibe-workflow（{{PROJECT_NAME}}）
+
+本项目使用 S0–S8 阶段门禁工作流。完整规则见项目根 `AGENTS.md` 与 `project/workflow.md`。
+
+- 每次会话开始与回答进度/下一步前，运行 `python scripts/workflow_gate.py status` 核对当前阶段与缺口；
+- 禁止直接编辑 `project/project_state.yaml`、`project/stage_graph.yaml`、`project/gate_policy.yaml`、`reviews/findings.yaml`、`docs/bugs/index.yaml`，只能通过 `scripts/workflow_gate.py` 命令维护；
+- 写源码必须处于 S5 且前置齐全；冻结文件变更需 `unfreeze` 并重新确认；
+- 人工门（S1/S2/S3/S4/S8）必须由用户确认后 `--by user`；
+- S7 审核前先运行 `bug-recall`，审核报告须含「复用缺陷模式核查」章节并逐条给结论；
+- 不支持事件级 Hook 时，按 `AGENTS.md` 降级为手动 `status` + CLI 门禁兜底。

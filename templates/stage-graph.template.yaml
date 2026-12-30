@@ -1,0 +1,91 @@
+version: 1
+project_name: {{PROJECT_NAME}}
+profile: standard
+loop_stages: [S4, S5, S6, S7, S8]
+freezes:
+  prd:
+    paths:
+      - project/prd/PRD.md
+  contract:
+    paths:
+      - project/contracts/api.md
+      - project/contracts/data-model.md
+  ui_baseline:
+    paths:
+      - project/architecture/ui-baseline.md
+stages:
+  S0:
+    name: 项目初始化
+    requires: []
+    artifacts: []
+    freezes: []
+    human_gate: false
+  S1:
+    name: 需求与验收标准
+    requires: [S0]
+    artifacts:
+      - project/prd/PRD.md
+    freezes: [prd]
+    human_gate: true
+  S2:
+    name: 方案与契约
+    requires: [S1]
+    artifacts:
+      - project/contracts/api.md
+      - project/contracts/data-model.md
+      - project/architecture/ui-baseline.md
+    freezes: [contract, ui_baseline]
+    human_gate: true
+  S3:
+    name: 分期与初版排期
+    requires: [S2]
+    artifacts:
+      - project/plan/roadmap.md
+    freezes: []
+    human_gate: true
+  S4:
+    name: 本期拆任务与开发计划
+    requires: [S3]
+    artifacts:
+      - project/specs/S4-current-iteration.md
+    freezes: []
+    human_gate: true
+  S5:
+    name: 编码与自校验
+    requires: [S4]
+    artifacts:
+      - project/plan/progress.md
+    freezes: []
+    human_gate: false
+    needs_doc_sync: true
+  S6:
+    name: 测试门
+    requires: [S5]
+    artifacts:
+      - project/tests/test-report.md
+    freezes: []
+    human_gate: false
+  S7:
+    name: 独立只读审核
+    requires: [S6]
+    artifacts: []
+    freezes: []
+    human_gate: false
+    needs_review: true
+  S8:
+    name: 人工测试验收
+    requires: [S7]
+    artifacts:
+      - project/acceptance.md
+    freezes: []
+    human_gate: true
+next:
+  S0: S1
+  S1: S2
+  S2: S3
+  S3: S4
+  S4: S5
+  S5: S6
+  S6: S7
+  S7: S8
+  S8: S4

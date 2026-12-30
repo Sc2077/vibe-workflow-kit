@@ -1,0 +1,35 @@
+# 缺陷模式库（docs/bugs/）
+
+用于沉淀"可复用、可召回、可审核"的缺陷经验，避免同类 bug 重复发生。**不用于记录一次性流水账**（过程记录放 `project/plan/progress.md`）。
+
+## 目录
+
+```
+docs/bugs/
+  README.md          # 本文件
+  index.yaml         # 召回索引（PROTECTED，由脚本维护）
+  candidates/        # 开发修复后生成的候选记录（待人工批准）
+  entries/           # 经人工批准入库的正式记录
+```
+
+## 字段（每条记录一份 Markdown，frontmatter + 正文，见 `workflow/templates/bug.template.md`）
+
+- `id`、`title`、`status`（`active / superseded / rejected`）、`version`
+- `defect_type`：缺陷类别（如 `idempotency`、`contract-drift`、`boundary`、`security`）
+- `modules`：相关代码路径/模块
+- `applies_when`：`keywords` / `paths` / `symptoms`，供召回匹配
+- 正文：缺陷模式、触发条件、根本原因、修复模式/防范措施、证据与不适用边界、关联测试/回归用例、版本记录
+
+## 流程
+
+1. **开发修复 bug 后**：执行 `python scripts/workflow_gate.py bug-add --title ... --defect-type ... --module ... --path ... --keywords ... --symptoms ... --tests ...` 生成 `candidates/BUG-CAND-xx.md`；可手工补充正文。
+2. **人工批准后入库**：`python scripts/workflow_gate.py bug-approve BUG-CAND-xx --by user`（脚本移入 `entries/` 分配 `BUG-xxx`、更新 `index.yaml`）；拒绝则改 `status: rejected` 保留或删除候选。
+3. **审核前召回（S7 硬门）**：`python scripts/workflow_gate.py bug-recall --paths <变更文件> --module <模块> --keywords <关键词>`，只输出 Top-N；召回结果写入 `reviews/S7-rN.md` 的「复用缺陷模式核查」章节，逐条给结论（命中→已核查 / 不适用→理由）。未执行召回或章节缺失/缺结论时 `review-add` 会拒绝。
+4. **回归测试留在测试集**：每条记录必须填写关联测试 `文件::用例名`，审核核对测试存在且通过。
+5. **结论被推翻**：`python scripts/workflow_gate.py bug-supersede BUG-xxx --reason "..." [--by-bug BUG-yyy]` 保留旧文件并标 `status: superseded`，**不删除**。
+
+## 召回规则（避免全量注入上下文）
+
+- `index.yaml` 只存精简字段（id/title/status/defect_type/modules/keywords/paths/symptoms/file）。
+- `bug-recall` 按 `paths` 命中（+3）、`module` 命中（+2）、`keywords/symptoms` 匹配（+1）打分，只输出 `status: active` 的前 `--top`（默认 5）条。
+- SessionStart 不注入整库，仅在 S7 提示先跑 `bug-recall`。
