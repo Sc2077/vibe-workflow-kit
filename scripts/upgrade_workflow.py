@@ -2,13 +2,14 @@
 """显式升级已接入项目的工作流资产（不重装、不重跑 init、不碰业务文档）。
 
 用法:
-  python upgrade_workflow.py --to v1.1.0 [--target <项目根>] [--kit <缓存目录>]
+  python upgrade_workflow.py --to v1.2.0 [--target <项目根>] [--kit <缓存目录>]
 
 行为:
-  - 读取 project_state.yaml 的 kit_version，与目标版本对比；
+  - 跟随 .vibe-workflow-state-dir 指针定位隔离目录（project/ 或 workflow-state/ 等）；
+  - 读取该目录下 project_state.yaml 的 kit_version，与目标版本对比；
   - 升级前备份工作流资产到 .vibe-workflow/backups/<旧版本>/；
   - 仅替换 kit 自身资产：scripts/workflow_gate.py、workflow/templates/*.md；
-  - 绝不覆盖：业务源码、已有项目文档、阶段/冻结/审核记录、.env、data/、AGENTS.md、project/workflow.md；
+  - 绝不覆盖：业务源码、已有项目文档、阶段/冻结/审核记录、.env、data/、AGENTS.md、{隔离目录}/workflow.md；
   - 更新 kit_version 并写升级日志，支持按备份回滚。
 """
 import datetime
@@ -25,8 +26,21 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 CACHE_ROOT = Path.home() / ".vibe-workflow" / "cache"
-OWNED_ASSETS = ["scripts/workflow_gate.py", "project/project_state.yaml", "project/stage_graph.yaml",
-                "project/gate_policy.yaml", "project/workflow.md", "AGENTS.md"]
+
+
+def resolve_state_dir(root):
+    """跟随隔离目录指针，回退到 workflow-state / project；找不到返回 None。"""
+    ptr = root / ".vibe-workflow-state-dir"
+    candidates = []
+    if ptr.exists():
+        d = ptr.read_text(encoding="utf-8").strip().strip("/")
+        if d:
+            candidates.append(d)
+    candidates += ["workflow-state", "project"]
+    for d in candidates:
+        if (root / d / "project_state.yaml").exists():
+            return d
+    return None
 
 
 def parse_args(argv):
@@ -43,7 +57,7 @@ def parse_args(argv):
         else:
             raise SystemExit("未知参数或缺少值: %s" % a)
     if not opts["to"]:
-        raise SystemExit("必须提供 --to <目标版本，如 v1.1.0>")
+        raise SystemExit("必须提供 --to <目标版本，如 v1.2.0>")
     return opts
 
 
@@ -70,9 +84,16 @@ def log(root, line):
 def main(argv):
     opts = parse_args(argv)
     root = Path(opts["target"] or Path.cwd()).resolve()
-    state_path = root / "project" / "project_state.yaml"
-    if not state_path.exists():
+    state_dir = resolve_state_dir(root)
+    if not state_dir:
         raise SystemExit("目标项目尚未初始化工作流，请先运行 workflow_init.py --auto-detect")
+    state_path = root / state_dir / "project_state.yaml"
+    owned_assets = ["scripts/workflow_gate.py",
+                    "%s/project_state.yaml" % state_dir,
+                    "%s/stage_graph.yaml" % state_dir,
+                    "%s/gate_policy.yaml" % state_dir,
+                    "%s/workflow.md" % state_dir,
+                    "AGENTS.md"]
 
     current = read_kit_version(state_path)
     target = opts["to"].lstrip("v")
@@ -87,7 +108,7 @@ def main(argv):
 
     backup = root / ".vibe-workflow" / "backups" / current
     backup.mkdir(parents=True, exist_ok=True)
-    for rel in OWNED_ASSETS:
+    for rel in owned_assets:
         src = root / rel
         if src.is_file():
             dst = backup / rel
@@ -113,7 +134,7 @@ def main(argv):
     set_kit_version(state_path, target)
     log(root, "upgrade %s -> %s (changed: %s; backup: %s)" % (current, target, ", ".join(changed), backup))
     print("已升级 kit_version: %s -> %s" % (current, target))
-    print("仅更新 kit 资产 %d 项；业务文档/阶段状态/冻结记录/AGENTS.md/project/workflow.md 均未改动。" % len(changed))
+    print("仅更新 kit 资产 %d 项；业务文档/阶段状态/冻结记录/AGENTS.md/%s/workflow.md 均未改动。" % (len(changed), state_dir))
     print("回滚: 将 %s 下对应文件拷回原位，并把 kit_version 改回 %s。" % (backup, current))
     return 0
 

@@ -26,6 +26,7 @@ CLI（在项目根目录执行）:
   python scripts/workflow_gate.py bug-supersede BUG-001 --reason "..."
   python scripts/workflow_gate.py bug-recall --paths "..." --module "..." --keywords "..."
   python scripts/workflow_gate.py manifest [--out reviews/manifest.txt]
+  python scripts/workflow_gate.py check-update [--repo owner/name] [--timeout 5]
 
 Hook 入口（由 .qoder/settings.json 调用，stdin 传 JSON）:
   session-start | user-prompt | pre-write
@@ -63,6 +64,8 @@ def _resolve_state_dir():
 
 
 STATE_DIR = _resolve_state_dir()
+KIT_REPO = "Sc2077/vibe-workflow-kit"
+KIT_VERSION = "1.2.0"
 STATE_PATH = ROOT / STATE_DIR / "project_state.yaml"
 GRAPH_PATH = ROOT / STATE_DIR / "stage_graph.yaml"
 POLICY_PATH = ROOT / STATE_DIR / "gate_policy.yaml"
@@ -1946,6 +1949,55 @@ def hook_main(mode):
     return 1
 
 
+def _version_tuple(v):
+    s = str(v or "").strip().lstrip("vV")
+    parts = []
+    for p in re.split(r"[.\-]", s):
+        m = re.match(r"^(\d+)", p)
+        if m:
+            parts.append(int(m.group(1)))
+    return tuple(parts) or (0,)
+
+
+def cmd_check_update(args):
+    """主动查询远端最新 tag，与本地 kit_version 对比；离线时只提示不阻断。"""
+    import urllib.request
+    repo = _get_flag(args, "--repo", os.environ.get("VIBE_WORKFLOW_REPO", KIT_REPO)).strip("/")
+    try:
+        timeout = float(_get_flag(args, "--timeout", "5"))
+    except Exception:
+        timeout = 5.0
+    st = load_state()
+    current = str(st.get("kit_version") or KIT_VERSION)
+    url = "https://api.github.com/repos/%s/tags" % repo
+    try:
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "vibe-workflow-kit",
+        })
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        tags = [str(x.get("name", "")) for x in data if isinstance(x, dict) and x.get("name")]
+    except Exception as exc:
+        print("无法查询远端版本（离线或网络受限）: %s" % exc)
+        print("本地 kit_version=%s；可手动查看 https://github.com/%s/tags" % (current, repo))
+        return 0
+    if not tags:
+        print("远端 %s 暂无 tag；本地 kit_version=%s" % (repo, current))
+        return 0
+    latest = max(tags, key=_version_tuple)
+    print("远端最新: %s | 本地 kit_version: %s" % (latest, current))
+    if _version_tuple(latest) <= _version_tuple(current):
+        print("已是最新版本，无需更新。")
+        return 0
+    ver = latest.lstrip("vV")
+    print("有新版本可获取，按顺序执行：")
+    print("  1) python -c \"import io,urllib.request,zipfile;u='https://codeload.github.com/%s/zip/refs/tags/%s';z=zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(u).read()));open('install.py','wb').write(z.read(next(n for n in z.namelist() if n.endswith('/scripts/install.py'))))\" " % (repo, latest))
+    print("  2) python install.py --from https://github.com/%s --version %s --agent auto --force" % (repo, latest))
+    print("  3) python ~/.vibe-workflow/cache/%s/scripts/upgrade_workflow.py --to %s --target <项目根>" % (ver, latest))
+    return 0
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
@@ -2004,6 +2056,8 @@ def main(argv):
         return cmd_bug_recall(args)
     if cmd == "manifest":
         return cmd_manifest(args)
+    if cmd == "check-update":
+        return cmd_check_update(args)
     if cmd == "check-exit":
         stage = args[0]
         probs = stage_exit_problems(stage, load_state(), load_graph())

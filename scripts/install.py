@@ -2,12 +2,13 @@
 """跨 Agent 通用安装器：从 GitHub 按 tag 安装 vibe-workflow-kit 入口。
 
 用法（任何终端、任何 Agent 对话中均可执行）:
-  curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.1.0/scripts/install.py -o install.py
-  python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.1.0 [--agent auto]
+  curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.2.0/scripts/install.py -o install.py
+  python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.2.0 [--agent auto] [--force]
 
 做的事:
   1. 按不可变 tag 下载 kit 到 ~/.vibe-workflow/cache/<version>/（可选 sha256 校验）；
-  2. 探测本机/当前项目已使用的 Agent，写入对应的 Skill/规则/Hook 入口（不覆盖已有配置条目）；
+  2. 探测本机/当前项目已使用的 Agent，写入对应的 Skill/规则/Hook 入口（默认不覆盖已有入口；
+     --force 仅刷新 kit 自己安装的 Skill/规则文件，Hook 条目始终合并去重）；
   3. 提示下一步在目标项目运行 workflow_init.py --auto-detect。
 
 不触碰目标项目的业务代码、文档、状态与 .env。
@@ -38,11 +39,14 @@ HOOK_EVENTS = {
 
 
 def parse_args(argv):
-    opts = {"repo": None, "version": "v1.1.0", "agent": "auto", "sha256": None, "target": None}
+    opts = {"repo": None, "version": "v1.2.0", "agent": "auto", "sha256": None, "target": None, "force": False}
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a == "--from" and i + 1 < len(argv):
+        if a == "--force":
+            opts["force"] = True
+            i += 1
+        elif a == "--from" and i + 1 < len(argv):
             opts["repo"] = argv[i + 1].strip().rstrip("/")
             i += 2
         elif a in ("--version", "--agent", "--sha256", "--target") and i + 1 < len(argv):
@@ -149,28 +153,29 @@ def detect_agents(root, want):
     return found or ["agents-md"]
 
 
-def install_entries(cache, root, agents):
+def install_entries(cache, root, agents, force=False):
     skill_src = cache / "skills" / "vibe-workflow" / "SKILL.md"
     for agent in agents:
         if agent in ("workbuddy", "claude"):
             dst = Path.home() / (".workbuddy" if agent == "workbuddy" else ".claude") / "skills" / "vibe-workflow" / "SKILL.md"
             if skill_src.exists():
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                if dst.exists():
-                    print("  保留已有 Skill: %s" % dst)
+                if dst.exists() and not force:
+                    print("  保留已有 Skill: %s（加 --force 可刷新）" % dst)
                 else:
                     shutil.copyfile(skill_src, dst)
-                    print("  已安装 Skill: %s" % dst)
+                    print("  %s Skill: %s" % ("已刷新" if dst.exists() else "已安装", dst))
             merge_hooks(root / (".workbuddy" if agent == "workbuddy" else ".claude") / "settings.json")
         elif agent == "qoder":
             merge_hooks(root / ".qoder" / "settings.json")
         elif agent == "cursor":
             tpl = cache / "adapters" / "cursor" / "vibe-workflow.mdc.tmpl"
             dst = root / ".cursor" / "rules" / "vibe-workflow.mdc"
-            if tpl.exists() and not dst.exists():
+            if tpl.exists() and (force or not dst.exists()):
+                existed = dst.exists()
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(tpl, dst)
-                print("  已安装规则: %s" % dst)
+                print("  %s规则: %s" % ("已刷新" if existed else "已安装", dst))
         elif agent == "agents-md":
             print("  兜底模式：初始化会在项目根生成 AGENTS.md，无需平台 Skill")
         else:
@@ -184,7 +189,7 @@ def main(argv):
     root = Path(opts["target"] or Path.cwd()).resolve()
     agents = detect_agents(root, opts["agent"])
     print("探测到 Agent: %s" % ", ".join(agents))
-    install_entries(cache, root, agents)
+    install_entries(cache, root, agents, force=opts["force"])
     init_py = cache / "scripts" / "workflow_init.py"
     print("\n安装完成。接下来在目标项目执行初始化（自动识别新/旧项目，零覆盖）：")
     print('  python "%s" --auto-detect --target "%s"' % (init_py.as_posix(), root.as_posix()))

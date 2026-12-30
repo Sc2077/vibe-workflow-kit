@@ -1,6 +1,6 @@
 ---
 name: vibe-workflow
-description: 带阶段门禁的 Spec 驱动开发流程操作手册。当项目里有 project/workflow.md、project/project_state.yaml 时使用：核对当前阶段与前置缺口、按阶段模板写 PRD/契约/规格/审核报告、用 scripts/workflow_gate.py 推进状态、处理冻结/解冻/跳过/待同步文档。用户问“接下来做什么/进度如何/进入下一阶段”时也应使用。
+description: 带阶段门禁的 Spec 驱动开发流程操作手册。当项目里有 {隔离目录}/workflow.md、{隔离目录}/project_state.yaml（默认 project/，撞名时为 workflow-state/）时使用：核对当前阶段与前置缺口、按阶段模板写 PRD/契约/规格/审核报告、用 scripts/workflow_gate.py 推进状态、处理冻结/解冻/跳过/待同步文档。用户问“接下来做什么/进度如何/进入下一阶段”时也应使用。
 ---
 
 # vibe-workflow 操作手册（S0–S8 阶段门禁）
@@ -11,10 +11,11 @@ description: 带阶段门禁的 Spec 驱动开发流程操作手册。当项目�
 ## 接入与升级（在项目尚未初始化时）
 
 1. 通用安装（从 GitHub 按 tag 装入口，自动探测 WorkBuddy / Claude / Qoder / Cursor）：
-   `python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.1.0 --agent auto`
+   `python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.2.0 --agent auto`
 2. 初始化当前项目（自动识别新/旧项目，零覆盖）：
-   `python ~/.vibe-workflow/cache/1.1.0/scripts/workflow_init.py --auto-detect`
-3. 后续升级：`/vibe-workflow upgrade` 或 `python ~/.vibe-workflow/cache/1.1.0/scripts/upgrade_workflow.py --to <版本>`；**不自动更新**，只提示、显式执行。
+   `python ~/.vibe-workflow/cache/1.2.0/scripts/workflow_init.py --auto-detect`
+3. 主动查新：`python scripts/workflow_gate.py check-update`（离线不阻断）；
+4. 后续升级：`python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version <版本> --agent auto --force` 后执行 `python ~/.vibe-workflow/cache/<版本去掉v>/scripts/upgrade_workflow.py --to <版本>`；**不自动更新**，显式执行。
 
 ## 0. 任何回答前的固定动作
 
