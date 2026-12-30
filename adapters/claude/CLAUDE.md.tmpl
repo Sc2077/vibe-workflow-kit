@@ -1,10 +1,10 @@
 # {{PROJECT_NAME}} — Claude Code 入口
 
-> 本项目采用 S0–S8 阶段门禁工作流。完整硬规则见项目根 `AGENTS.md`，阶段清单见 `project/workflow.md`。
+> 本项目采用 S0–S8 阶段门禁工作流。完整硬规则见项目根 `AGENTS.md`，阶段清单见 `{{STATE_DIR}}/workflow.md`。
 
 ## 首轮必做
 
-1. 读取 `AGENTS.md` 与 `project/workflow.md` 当前阶段清单；
+1. 读取 `AGENTS.md` 与 `{{STATE_DIR}}/workflow.md` 当前阶段清单；
 2. 运行 `python scripts/workflow_gate.py status`，以输出为唯一权威阶段信息；
 3. 不凭历史文档或记忆推进阶段；人工门必须由用户确认。
 

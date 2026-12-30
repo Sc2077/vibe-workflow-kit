@@ -1,18 +1,37 @@
 version: 1
 project_name: {{PROJECT_NAME}}
-profile: standard
+profile: {{PROFILE}}
 loop_stages: [S4, S5, S6, S7, S8]
+profiles:
+  standard:
+    strict_doc_schema: true
+    skip_stages: []
+    skip_artifacts: {}
+    skip_freezes: []
+    start_stage: S1
+  incremental:
+    strict_doc_schema: true
+    skip_stages: [S3]
+    skip_artifacts: {}
+    skip_freezes: []
+    start_stage: S1
+  maintenance:
+    strict_doc_schema: false
+    skip_stages: [S1, S2, S3]
+    skip_artifacts: {}
+    skip_freezes: []
+    start_stage: S4
 freezes:
   prd:
     paths:
-      - project/prd/PRD.md
+      - {{STATE_DIR}}/prd/PRD.md
   contract:
     paths:
-      - project/contracts/api.md
-      - project/contracts/data-model.md
+      - {{STATE_DIR}}/contracts/api.md
+      - {{STATE_DIR}}/contracts/data-model.md
   ui_baseline:
     paths:
-      - project/architecture/ui-baseline.md
+      - {{STATE_DIR}}/architecture/ui-baseline.md
 stages:
   S0:
     name: 项目初始化
@@ -24,37 +43,37 @@ stages:
     name: 需求与验收标准
     requires: [S0]
     artifacts:
-      - project/prd/PRD.md
+      - {{STATE_DIR}}/prd/PRD.md
     freezes: [prd]
     human_gate: true
   S2:
     name: 方案与契约
     requires: [S1]
     artifacts:
-      - project/contracts/api.md
-      - project/contracts/data-model.md
-      - project/architecture/ui-baseline.md
+      - {{STATE_DIR}}/contracts/api.md
+      - {{STATE_DIR}}/contracts/data-model.md
+      - {{STATE_DIR}}/architecture/ui-baseline.md
     freezes: [contract, ui_baseline]
     human_gate: true
   S3:
     name: 分期与初版排期
     requires: [S2]
     artifacts:
-      - project/plan/roadmap.md
+      - {{STATE_DIR}}/plan/roadmap.md
     freezes: []
     human_gate: true
   S4:
     name: 本期拆任务与开发计划
     requires: [S3]
     artifacts:
-      - project/specs/S4-current-iteration.md
+      - {{STATE_DIR}}/specs/S4-current-iteration.md
     freezes: []
     human_gate: true
   S5:
     name: 编码与自校验
     requires: [S4]
     artifacts:
-      - project/plan/progress.md
+      - {{STATE_DIR}}/plan/progress.md
     freezes: []
     human_gate: false
     needs_doc_sync: true
@@ -62,7 +81,7 @@ stages:
     name: 测试门
     requires: [S5]
     artifacts:
-      - project/tests/test-report.md
+      - {{STATE_DIR}}/tests/test-report.md
     freezes: []
     human_gate: false
   S7:
@@ -76,7 +95,7 @@ stages:
     name: 人工测试验收
     requires: [S7]
     artifacts:
-      - project/acceptance.md
+      - {{STATE_DIR}}/acceptance.md
     freezes: []
     human_gate: true
 next:

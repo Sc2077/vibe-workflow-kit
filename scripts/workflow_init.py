@@ -2,7 +2,7 @@
 """把 vibe-workflow-kit 初始化到目标项目（新项目 / 已有项目通用）。
 
 用法:
-  python workflow_init.py --auto-detect [--target <项目根>] [--name <项目名>]
+  python workflow_init.py --auto-detect [--target <项目根>] [--name <项目名>] [--profile auto|standard|incremental|maintenance]
   python workflow_init.py --target <项目目录> --name <项目名> \
       --code-root src --frontend-root web [--seed-input path/to/req.md]
 
@@ -40,7 +40,8 @@ def parse_args(argv):
         "frontend_root": None,
         "seed_input": None,
         "agent": "auto",
-        "state_dir": "project",
+        "state_dir": None,
+        "profile": "auto",
         "auto_detect": True,
     }
     i = 0
@@ -52,7 +53,7 @@ def parse_args(argv):
         elif a == "--no-auto-detect":
             opts["auto_detect"] = False
             i += 1
-        elif a in ("--target", "--name", "--code-root", "--frontend-root", "--seed-input", "--agent", "--state-dir"):
+        elif a in ("--target", "--name", "--code-root", "--frontend-root", "--seed-input", "--agent", "--state-dir", "--profile"):
             if i + 1 >= len(argv):
                 raise SystemExit("缺少参数值: %s" % a)
             opts[a[2:].replace("-", "_")] = argv[i + 1]
@@ -73,8 +74,41 @@ def render(text, mapping):
     return text
 
 
+ARTIFACT_RELS = [
+    "project/project_state.yaml", "project/stage_graph.yaml", "project/gate_policy.yaml",
+    "project/workflow.md", "project/prd/PRD.md", "project/contracts/api.md",
+    "project/contracts/data-model.md", "project/architecture/ui-baseline.md",
+    "project/plan/roadmap.md", "project/specs/S4-current-iteration.md",
+    "project/plan/progress.md", "project/tests/test-report.md", "project/acceptance.md",
+]
+
+PROFILE_START = {
+    "standard": ("S1", "doing", "todo",
+                 "S1 需求与验收标准：阅读 {{STATE_DIR}}/inputs/ 输入，按 {{STATE_DIR}}/workflow.md 起草 {{STATE_DIR}}/prd/PRD.md（含 R-xxx 与 AC-xxx-x、明确不做项）"),
+    "incremental": ("S1", "doing", "todo",
+                    "S1 需求与验收标准：只覆盖本期范围，按 {{STATE_DIR}}/workflow.md 起草 {{STATE_DIR}}/prd/PRD.md（含 R-xxx、AC-xxx-x、明确不做项），历史文档用链接指向"),
+    "maintenance": ("S4", "todo", "doing",
+                    "S4 本期拆任务与开发计划：按 {{STATE_DIR}}/workflow.md 起草 {{STATE_DIR}}/specs/S4-current-iteration.md（含 R→AC→T 映射）"),
+}
+
+
+def _pick_state_dir(root, requested):
+    """已有项目占用门禁默认路径时，自动改隔离目录，绝不碰旧文件。"""
+    if requested:
+        return requested.strip("/"), []
+    hits = [rel for rel in ARTIFACT_RELS if (root / rel).exists()]
+    if not hits:
+        return "project", []
+    for cand in ("workflow-state", "workflow-state-2", "workflow-state-3"):
+        if (root / cand).exists():
+            continue
+        return cand, ["检测到 %d 处门禁路径冲突（%s）；已自动隔离到 %s/，原有文件零改动"
+                      % (len(hits), ", ".join(hits[:5]), cand)]
+    raise SystemExit("无法自动选择隔离目录：project/ 与 workflow-state* 均被占用，请用 --state-dir 指定")
+
+
 def detect(root, opts):
-    """探测项目形态，返回 inferred 字典与冲突清单。"""
+    """探测项目形态、profile 与隔离目录，返回 inferred 字典与冲突清单。"""
     has_code = any((root / h).exists() for h in CODE_HINTS + BUILD_HINTS)
     has_docs = (root / "docs").exists() or (root / "README.md").exists() or any(root.glob("*.md"))
     code_root = opts["code_root"]
@@ -102,17 +136,11 @@ def detect(root, opts):
     else:
         agents = [a.strip() for a in opts["agent"].split(",") if a.strip()]
 
-    state_dir = opts["state_dir"].strip("/")
-    conflict = []
-    if state_dir != "project" and (root / "project").exists():
-        conflict.append("project/ 已存在且与隔离目录 %s/ 不同；门禁脚本默认读取 project/，请先确认是否迁移旧目录" % state_dir)
-    elif (root / "project").exists():
-        for rel in ("project/project_state.yaml", "project/stage_graph.yaml", "project/gate_policy.yaml", "project/workflow.md"):
-            if (root / rel).exists():
-                conflict.append("已存在工作流文件: %s" % rel)
-        others = [p.name for p in (root / "project").iterdir()]
-        if others:
-            conflict.append("project/ 非空（%s）；按零覆盖原则仅写入缺失文件，已有文件不改动" % ", ".join(sorted(others)[:8]))
+    state_dir, conflicts = _pick_state_dir(root, opts["state_dir"])
+    profile = opts["profile"] if opts["profile"] != "auto" else ("incremental" if has_code else "standard")
+    if profile not in PROFILE_START:
+        raise SystemExit("未知 profile: %s（允许: standard / incremental / maintenance）" % profile)
+    start_stage, s1_status, s4_status, start_action = PROFILE_START[profile]
 
     return {
         "has_code": has_code,
@@ -121,7 +149,12 @@ def detect(root, opts):
         "frontend_root": frontend_root,
         "agents": agents,
         "state_dir": state_dir,
-        "conflicts": conflict,
+        "profile": profile,
+        "start_stage": start_stage,
+        "s1_status": s1_status,
+        "s4_status": s4_status,
+        "start_action": start_action,
+        "conflicts": conflicts,
     }
 
 
@@ -211,39 +244,56 @@ def main(argv):
     root = opts["target"]
     if not root.exists():
         root.mkdir(parents=True, exist_ok=True)
-    if (root / "project" / "project_state.yaml").exists():
-        print("该项目已初始化工作流（存在 project/project_state.yaml），未做任何改动。")
+    ptr = root / ".vibe-workflow-state-dir"
+    candidates = []
+    if ptr.exists():
+        d = ptr.read_text(encoding="utf-8").strip().strip("/")
+        if d:
+            candidates.append(d)
+    candidates += ["workflow-state", "project"]
+    if any((root / d / "project_state.yaml").exists() for d in candidates):
+        print("该项目已初始化工作流（存在 project_state.yaml），未做任何改动。")
         print("请运行: python scripts/workflow_gate.py status  或  python scripts/upgrade_workflow.py --to <版本>")
         return 0
     if not (TEMPLATES / "agents.template.md").exists() or not GATE_SRC.exists():
         raise SystemExit("kit 资产不完整，找不到模板或 workflow_gate.py：%s" % KIT_ROOT)
 
     info = detect(root, opts)
+    state_dir = info["state_dir"]
     now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     mapping = {
         "PROJECT_NAME": opts["name"],
         "CODE_ROOT": info["code_root"],
         "FRONTEND_ROOT": info["frontend_root"],
+        "STATE_DIR": state_dir,
+        "PROFILE": info["profile"],
+        "START_STAGE": info["start_stage"],
+        "START_ACTION": render(info["start_action"], {"STATE_DIR": state_dir}),
+        "S1_STATUS": info["s1_status"],
+        "S4_STATUS": info["s4_status"],
         "UPDATED_AT": json.dumps(now),
     }
     created, skipped, notes = [], [], []
     if info["conflicts"]:
         notes.extend(info["conflicts"])
 
-    for d in ("project/inputs", "project/prd", "project/contracts", "project/architecture",
-              "project/plan", "project/specs", "project/tests", "reviews", "docs/bugs/candidates",
-              "docs/bugs/entries", "scripts", "workflow/templates"):
+    for d in ("inputs", "prd", "contracts", "architecture", "plan", "specs", "tests"):
+        (root / state_dir / d).mkdir(parents=True, exist_ok=True)
+    for d in ("reviews", "docs/bugs/candidates", "docs/bugs/entries", "scripts", "workflow/templates"):
         (root / d).mkdir(parents=True, exist_ok=True)
     if info["code_root"]:
         (root / info["code_root"]).mkdir(parents=True, exist_ok=True)
     if info["frontend_root"]:
         (root / info["frontend_root"]).mkdir(parents=True, exist_ok=True)
+    if state_dir != "project":
+        ptr.write_text(state_dir + "\n", encoding="utf-8")
+        created.append(ptr.name)
 
     for src_name, dst_rel in [
-        ("project-workflow.template.md", "project/workflow.md"),
-        ("stage-graph.template.yaml", "project/stage_graph.yaml"),
-        ("gate-policy.template.yaml", "project/gate_policy.yaml"),
-        ("project-state.template.yaml", "project/project_state.yaml"),
+        ("project-workflow.template.md", "%s/workflow.md" % state_dir),
+        ("stage-graph.template.yaml", "%s/stage_graph.yaml" % state_dir),
+        ("gate-policy.template.yaml", "%s/gate_policy.yaml" % state_dir),
+        ("project-state.template.yaml", "%s/project_state.yaml" % state_dir),
         ("agents.template.md", "AGENTS.md"),
     ]:
         write_new(root / dst_rel, render((TEMPLATES / src_name).read_text(encoding="utf-8"), mapping), created, skipped, root)
@@ -259,12 +309,12 @@ def main(argv):
         seed = Path(opts["seed_input"])
         if not seed.exists():
             raise SystemExit("seed 输入文件不存在: %s" % seed)
-        copy_new(seed, root / "project" / "inputs" / "raw-requirements.md", created, skipped)
+        copy_new(seed, root / state_dir / "inputs" / "raw-requirements.md", created, skipped)
 
     install_agents(root, info["agents"], mapping, created, notes)
 
-    print("初始化探测: 已有代码=%s | 已有文档=%s | 代码根=%s | Agent=%s"
-          % (info["has_code"], info["has_docs"], info["code_root"], ", ".join(info["agents"])))
+    print("初始化探测: 已有代码=%s | 已有文档=%s | 代码根=%s | profile=%s | 隔离目录=%s | Agent=%s"
+          % (info["has_code"], info["has_docs"], info["code_root"], info["profile"], state_dir, ", ".join(info["agents"])))
     print("新建 %d 项，跳过 %d 项（零覆盖）" % (len(created), len(skipped)))
     if notes:
         print("提示 / 冲突:")

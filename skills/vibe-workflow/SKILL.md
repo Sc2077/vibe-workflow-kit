@@ -6,14 +6,15 @@ description: 带阶段门禁的 Spec 驱动开发流程操作手册。当项目�
 # vibe-workflow 操作手册（S0–S8 阶段门禁）
 
 > 本 Skill 只提供方法；硬门禁由项目里的 `scripts/workflow_gate.py` 与各 Agent 的 Hook/规则配置执行。
+> 产物路径默认在 `project/`，已有项目发生撞名时隔离目录为 `workflow-state/`（见 `.vibe-workflow-state-dir`）；一律以本项目 `stage_graph.yaml` 的路径与 `profile` 为准。
 
 ## 接入与升级（在项目尚未初始化时）
 
 1. 通用安装（从 GitHub 按 tag 装入口，自动探测 WorkBuddy / Claude / Qoder / Cursor）：
-   `python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.0.0 --agent auto`
+   `python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.1.0 --agent auto`
 2. 初始化当前项目（自动识别新/旧项目，零覆盖）：
-   `python ~/.vibe-workflow/cache/1.0.0/scripts/workflow_init.py --auto-detect`
-3. 后续升级：`/vibe-workflow upgrade` 或 `python ~/.vibe-workflow/cache/1.0.0/scripts/upgrade_workflow.py --to <版本>`；**不自动更新**，只提示、显式执行。
+   `python ~/.vibe-workflow/cache/1.1.0/scripts/workflow_init.py --auto-detect`
+3. 后续升级：`/vibe-workflow upgrade` 或 `python ~/.vibe-workflow/cache/1.1.0/scripts/upgrade_workflow.py --to <版本>`；**不自动更新**，只提示、显式执行。
 
 ## 0. 任何回答前的固定动作
 

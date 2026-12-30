@@ -30,6 +30,7 @@ CLI（在项目根目录执行）:
 Hook 入口（由 .qoder/settings.json 调用，stdin 传 JSON）:
   session-start | user-prompt | pre-write
 """
+import copy
 import datetime
 import fnmatch
 import hashlib
@@ -46,19 +47,47 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 ROOT = Path(__file__).resolve().parent.parent
-STATE_PATH = ROOT / "project" / "project_state.yaml"
-GRAPH_PATH = ROOT / "project" / "stage_graph.yaml"
-POLICY_PATH = ROOT / "project" / "gate_policy.yaml"
+
+
+def _resolve_state_dir():
+    """定位工作流隔离目录：优先指针文件，其次 workflow-state，最后 project。"""
+    ptr = ROOT / ".vibe-workflow-state-dir"
+    if ptr.exists():
+        d = ptr.read_text(encoding="utf-8").strip().strip("/")
+        if d and (ROOT / d / "project_state.yaml").exists():
+            return d
+    for d in ("workflow-state", "project"):
+        if (ROOT / d / "project_state.yaml").exists():
+            return d
+    return "project"
+
+
+STATE_DIR = _resolve_state_dir()
+STATE_PATH = ROOT / STATE_DIR / "project_state.yaml"
+GRAPH_PATH = ROOT / STATE_DIR / "stage_graph.yaml"
+POLICY_PATH = ROOT / STATE_DIR / "gate_policy.yaml"
 LOG_PATH = ROOT / ".qoder" / "logs" / "workflow_gate.log"
-STATE_REL = "project/project_state.yaml"
-GRAPH_REL = "project/stage_graph.yaml"
-POLICY_REL = "project/gate_policy.yaml"
+STATE_REL = "%s/project_state.yaml" % STATE_DIR
+GRAPH_REL = "%s/stage_graph.yaml" % STATE_DIR
+POLICY_REL = "%s/gate_policy.yaml" % STATE_DIR
 FINDINGS_REL = "reviews/findings.yaml"
 BUGS_DIR_REL = "docs/bugs"
 BUGS_INDEX_REL = "docs/bugs/index.yaml"
 PROTECTED = {STATE_REL, GRAPH_REL, POLICY_REL, FINDINGS_REL, BUGS_INDEX_REL}
 VALID_STAGE_STATUSES = ("todo", "doing", "blocked", "review", "approved", "done")
 VALID_FINDING_STATUSES = ("open", "fixed", "verified", "accepted_risk", "rejected")
+
+
+def norm_path(rel):
+    """把配置里逻辑上的 project/... 映射到实际隔离目录。"""
+    r = str(rel).replace("\\", "/")
+    if STATE_DIR != "project" and r.startswith("project/"):
+        return "%s/%s" % (STATE_DIR, r[len("project/"):])
+    return r
+
+
+def resolve_path(rel):
+    return ROOT / norm_path(rel)
 
 
 # --------------------------------------------------------------------------
@@ -446,7 +475,7 @@ def _refresh_gates(st):
         if frozen:
             hashes = fstate.get("sha256") or {}
             for rel in fstate.get("paths") or []:
-                p = ROOT / rel
+                p = resolve_path(rel)
                 if not p.exists() or hashes.get(rel) != sha256_file(p):
                     ok = False
                     break
@@ -507,7 +536,7 @@ def freeze_problems(graph, st, fname):
         return ["冻结项 %s 尚未冻结" % fname]
     hashes = fstate.get("sha256") or {}
     for rel in paths:
-        p = ROOT / rel
+        p = resolve_path(rel)
         if not p.exists() or p.stat().st_size == 0:
             problems.append("冻结文件缺失: %s" % rel)
             continue
@@ -516,15 +545,121 @@ def freeze_problems(graph, st, fname):
     return problems
 
 
+def effective_graph(st, graph):
+    """按 profile 裁剪阶段、产物与冻结项；只返回内存副本，不改写磁盘配置。"""
+    profile = (st or {}).get("profile") or (graph or {}).get("profile") or "standard"
+    pconf = ((graph or {}).get("profiles") or {}).get(profile) or {}
+    skip = set(pconf.get("skip_stages") or [])
+    skip_arts = pconf.get("skip_artifacts") or {}
+    skip_fz = set(pconf.get("skip_freezes") or [])
+    g = copy.deepcopy(graph or {})
+    stages = g.get("stages") or {}
+    nxt = g.get("next") or {}
+    if skip:
+        for s in list(nxt.keys()):
+            cur = nxt[s]
+            seen = set()
+            while cur in skip and cur not in seen:
+                seen.add(cur)
+                cur = nxt.get(cur)
+            nxt[s] = cur
+        for sid, node in stages.items():
+            if sid in skip:
+                continue
+            reqs = []
+            stack = list(reversed(node.get("requires") or []))
+            seen = set()
+            while stack:
+                r = stack.pop()
+                if r in seen:
+                    continue
+                seen.add(r)
+                if r in skip:
+                    stack.extend(reversed((stages.get(r) or {}).get("requires") or []))
+                elif r not in reqs:
+                    reqs.append(r)
+            node["requires"] = reqs
+        for s in skip:
+            stages.pop(s, None)
+            nxt.pop(s, None)
+    for sid, node in stages.items():
+        if skip_arts.get(sid):
+            rm = set(skip_arts[sid])
+            node["artifacts"] = [a for a in (node.get("artifacts") or []) if a not in rm]
+        if skip_fz:
+            node["freezes"] = [f for f in (node.get("freezes") or []) if f not in skip_fz]
+    if skip_fz:
+        freezes = g.get("freezes") or {}
+        for f in skip_fz:
+            freezes.pop(f, None)
+    return g
+
+
+def _doc_schema_problems(stage, st, graph):
+    """轻量结构校验：确保 R→AC→T→覆盖 追溯链不被空壳或外来同名产物架空。"""
+    profile = (st or {}).get("profile") or (graph or {}).get("profile") or "standard"
+    pconf = ((graph or {}).get("profiles") or {}).get(profile) or {}
+    strict = pconf.get("strict_doc_schema", profile == "standard")
+    if not strict:
+        return []
+    g = effective_graph(st, graph)
+    node = (g.get("stages") or {}).get(stage) or {}
+    arts = node.get("artifacts") or []
+
+    def read(rel):
+        p = resolve_path(rel)
+        return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+
+    problems = []
+    if stage == "S1":
+        rel = next((a for a in arts if a.endswith("PRD.md")), norm_path("project/prd/PRD.md"))
+        txt = read(rel)
+        if not txt:
+            return []
+        if not re.search(r"\bR-\d+\b", txt):
+            problems.append("PRD 缺少需求编号 R-xxx: %s" % rel)
+        if not re.search(r"\bAC-\d+-\d+\b", txt):
+            problems.append("PRD 缺少验收标准编号 AC-xxx-x: %s" % rel)
+        if not (re.search(r"\bGiven\b", txt, re.I) and re.search(r"\bWhen\b", txt, re.I) and re.search(r"\bThen\b", txt, re.I)):
+            problems.append("PRD 缺少 Given/When/Then 可观察验收描述: %s" % rel)
+        if not re.search(r"不做|不包含|明确不做|范围外", txt):
+            problems.append("PRD 缺少「明确不做项」: %s" % rel)
+    elif stage == "S4":
+        rel = next((a for a in arts if "S4-current-iteration" in a), norm_path("project/specs/S4-current-iteration.md"))
+        txt = read(rel)
+        if not txt:
+            return []
+        if not (re.search(r"\bR-\d+\b", txt) and re.search(r"\bAC-\d+-\d+\b", txt) and re.search(r"\bT-\d+\b", txt)):
+            problems.append("S4 规格缺少 R-xxx / AC-xxx-x / T-xxx 编号: %s" % rel)
+        mapped = any(re.search(r"\bR-\d+\b", ln) and re.search(r"\bAC-\d+-\d+\b", ln) and re.search(r"\bT-\d+\b", ln)
+                     for ln in txt.splitlines())
+        if not mapped:
+            problems.append("S4 规格缺少同行 R→AC→T 映射行: %s" % rel)
+    elif stage == "S6":
+        prd_txt = read(norm_path("project/prd/PRD.md"))
+        cov_rel = norm_path("project/tests/ac-coverage.md")
+        cov_txt = read(cov_rel)
+        expected = set(re.findall(r"\bAC-\d+-\d+\b", prd_txt))
+        if expected:
+            if not cov_txt:
+                problems.append("缺少 AC 覆盖映射文件: %s" % cov_rel)
+            else:
+                missing = sorted(expected - set(re.findall(r"\bAC-\d+-\d+\b", cov_txt)))
+                if missing:
+                    problems.append("AC 覆盖未与 PRD 对齐，缺少: %s" % ", ".join(missing[:8]))
+    return problems
+
+
 def stage_exit_problems(stage, st, graph):
     problems = []
-    node = (graph.get("stages") or {}).get(stage) or {}
+    g = effective_graph(st, graph)
+    node = (g.get("stages") or {}).get(stage) or {}
     for art in node.get("artifacts") or []:
-        p = ROOT / art
+        p = resolve_path(art)
         if not p.exists() or p.stat().st_size == 0:
             problems.append("缺产物或产物为空: %s" % art)
     for fz in node.get("freezes") or []:
-        problems.extend(freeze_problems(graph, st, fz))
+        problems.extend(freeze_problems(g, st, fz))
     if node.get("needs_doc_sync"):
         pending = st.get("pending_doc_sync") or []
         if pending:
@@ -544,7 +679,7 @@ def stage_exit_problems(stage, st, graph):
             except Exception:
                 problems.append("审核阻塞项数量无效")
             rep = rv.get("report") or ""
-            if not rep or not (ROOT / rep).exists():
+            if not rep or not resolve_path(rep).exists():
                 problems.append("审核报告文件缺失: %s" % rep)
             try:
                 fdata = load_findings()
@@ -555,6 +690,7 @@ def stage_exit_problems(stage, st, graph):
                         problems.append("审核发现未关闭: %s（%s，status=%s）" % (f.get("id"), f.get("level"), f.get("status")))
             except Exception as exc:
                 problems.append("审核发现台账读取失败: %s" % exc)
+    problems.extend(_doc_schema_problems(stage, st, graph))
     return problems
 
 
@@ -570,16 +706,17 @@ def open_overrides(st, stage=None):
 
 
 def check_entry_missing(stage, st, graph):
-    node = (graph.get("stages") or {}).get(stage)
+    g = effective_graph(st, graph)
+    node = (g.get("stages") or {}).get(stage)
     if not node:
         return ["阶段不存在: %s" % stage]
     missing = []
     for req in node.get("requires") or []:
         rst = status_of(st, req)
         if rst not in ("approved", "done"):
-            missing.append("前置 %s（%s）未通过，当前状态=%s" % (req, stage_name(graph, req), rst))
+            missing.append("前置 %s（%s）未通过，当前状态=%s" % (req, stage_name(g, req), rst))
         else:
-            for p in stage_exit_problems(req, st, graph):
+            for p in stage_exit_problems(req, st, g):
                 missing.append("前置 %s: %s" % (req, p))
     return missing
 
@@ -589,9 +726,9 @@ def check_entry_missing(stage, st, graph):
 # --------------------------------------------------------------------------
 def cmd_status(args):
     st = load_state()
-    graph = load_graph()
+    graph = effective_graph(st, load_graph()) if st else load_graph()
     if not st:
-        print("未找到 project/project_state.yaml，项目尚未初始化工作流。")
+        print("未找到 %s，项目尚未初始化工作流。" % STATE_REL)
         return 1
     cur = st.get("current_stage", "?")
     print("项目: %s | 配置: %s | 迭代: %s" % (st.get("project_name"), st.get("profile"), st.get("current_iteration", 1)))
@@ -634,7 +771,7 @@ def cmd_status(args):
 def cmd_check_entry(args):
     stage = args[0]
     st = load_state()
-    graph = load_graph()
+    graph = effective_graph(st, load_graph())
     missing = check_entry_missing(stage, st, graph)
     if not missing:
         print("OK: 进入 %s（%s）的前置已满足。" % (stage, stage_name(graph, stage)))
@@ -649,7 +786,7 @@ def cmd_check_entry(args):
 def cmd_enter(args):
     stage = args[0]
     st = load_state()
-    graph = load_graph()
+    graph = effective_graph(st, load_graph())
     missing = check_entry_missing(stage, st, graph)
     if missing:
         ovs = open_overrides(st, stage)
@@ -662,7 +799,7 @@ def cmd_enter(args):
         print("已有用户确认的跳过记录 %s，带缺口进入 %s。" % (", ".join(str(x.get("id")) for x in ovs), stage))
     st["current_stage"] = stage
     set_status(st, stage, _active_status(stage))
-    st["next_action"] = "%s %s：按 project/workflow.md 阶段清单推进" % (stage, stage_name(graph, stage))
+    st["next_action"] = "%s %s：按 %s/workflow.md 阶段清单推进" % (stage, stage_name(graph, stage), STATE_DIR)
     save_state(st)
     log_line("CLI enter %s (open_overrides=%s)" % (stage, len(open_overrides(st, stage))))
     print("已进入 %s（%s），状态 %s。" % (stage, stage_name(graph, stage), _active_status(stage)))
@@ -681,7 +818,7 @@ def cmd_approve(args):
     stage = args[0]
     by = _get_flag(args, "--by", "")
     st = load_state()
-    graph = load_graph()
+    graph = effective_graph(st, load_graph())
     if not by:
         print("拒绝: approve 必须带 --by（人工门写 --by user；脚本/机器门写 --by machine）。")
         return 1
@@ -712,7 +849,7 @@ def cmd_approve(args):
 
 def cmd_advance(args):
     st = load_state()
-    graph = load_graph()
+    graph = effective_graph(st, load_graph())
     cur = st.get("current_stage")
     if status_of(st, cur) != "approved":
         print("拒绝推进: 当前阶段 %s 状态=%s，需先 approve。" % (cur, status_of(st, cur)))
@@ -741,7 +878,7 @@ def cmd_advance(args):
                 item["closed_at"] = now_iso()
     st["current_stage"] = nxt
     set_status(st, nxt, _active_status(nxt))
-    st["next_action"] = "%s %s：先读 project/workflow.md 该阶段清单与 project/specs/ 对应规格" % (nxt, stage_name(graph, nxt))
+    st["next_action"] = "%s %s：先读 %s/workflow.md 该阶段清单与 %s/specs/ 对应规格" % (nxt, stage_name(graph, nxt), STATE_DIR, STATE_DIR)
     save_state(st)
     log_line("CLI advance %s -> %s (iter=%s)" % (cur, nxt, st.get("current_iteration")))
     print("已推进: %s done -> 进入 %s（%s），iteration=%s。" % (cur, nxt, stage_name(graph, nxt), st.get("current_iteration")))
@@ -759,7 +896,7 @@ def cmd_freeze(args):
     hashes = {}
     missing = []
     for rel in paths:
-        p = ROOT / rel
+        p = resolve_path(rel)
         if not p.exists() or p.stat().st_size == 0:
             missing.append(rel)
         else:
@@ -816,7 +953,7 @@ def cmd_review_add(args):
     if verdict not in ("PASS", "PASS_WITH_GAPS", "FAIL"):
         print("拒绝: verdict 只能是 PASS / PASS_WITH_GAPS / FAIL。")
         return 1
-    if not (ROOT / report).exists():
+    if not resolve_path(report).exists():
         print("拒绝: 审核报告不存在: %s" % report)
         return 1
     st = load_state()
@@ -935,7 +1072,7 @@ def cmd_reset_project(args):
         "profile": st.get("profile") or graph.get("profile") or "standard",
         "current_stage": "S1",
         "current_iteration": 1,
-        "next_action": "S1 需求与验收标准：补充 project/inputs/ 新项目原始需求，再按 project/workflow.md 起草 project/prd/PRD.md（含 R-xxx 与 AC-xxx-x、明确不做项）",
+        "next_action": "S1 需求与验收标准：补充 %s/inputs/ 新项目原始需求，再按 %s/workflow.md 起草 %s/prd/PRD.md（含 R-xxx 与 AC-xxx-x、明确不做项）" % (STATE_DIR, STATE_DIR, STATE_DIR),
         "stages": stages,
         "freezes": freezes,
         "reviews": {"latest": None},
@@ -1012,7 +1149,7 @@ def _build_artifacts(st, graph):
         paths = fstate.get("paths") or freeze_paths(graph, fname)
         versions = []
         for rel in paths:
-            v = _parse_version_from_file(ROOT / rel)
+            v = _parse_version_from_file(resolve_path(rel))
             if v and v not in versions:
                 versions.append(v)
         art = {
@@ -1538,7 +1675,7 @@ def cmd_bug_recall(args):
                 when.append("paths: " + ", ".join(_split_csv(e.get("paths"))))
             if e.get("symptoms"):
                 when.append("symptoms: " + ", ".join(_split_csv(e.get("symptoms"))))
-            entry_file = ROOT / str(e.get("file", ""))
+            entry_file = resolve_path(e.get("file", ""))
             tests = []
             if entry_file.exists():
                 for ln in entry_file.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1558,7 +1695,7 @@ def _bug_recall_gate_problems(st, report):
     probs = []
     marker = "复用缺陷模式核查"
     try:
-        text = (ROOT / report).read_text(encoding="utf-8", errors="replace")
+        text = resolve_path(report).read_text(encoding="utf-8", errors="replace")
     except Exception as exc:
         return ["审核报告读取失败: %s" % exc]
     if marker not in text:
@@ -1597,7 +1734,7 @@ def cmd_manifest(args):
                 pass
     lines.sort(key=lambda s: s.split("  ", 1)[-1])
     if out_path:
-        (ROOT / out_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        resolve_path(out_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
         print("已写入工作区哈希清单: %s（%d 个文件）" % (out_path, len(lines)))
     else:
         sys.stdout.write("\n".join(lines) + "\n")
@@ -1628,9 +1765,9 @@ def _short_context(st, graph, event):
             parts.append("latest_review=%s verdict=%s blockers=%s" % (rv.get("id"), rv.get("verdict"), rv.get("open_blockers")))
         if cur == "S7":
             parts.append("S7 硬门：审核前先执行 bug-recall，报告须含「复用缺陷模式核查」章节并逐条给结论；审核发现用 finding-add/finding-set 登记。")
-        parts.append("必读: project/workflow.md 与 project/project_state.yaml；回答“接下来做什么/进度”前必须先核对阶段清单与缺口；推进或改受保护文件只能用 scripts/workflow_gate.py；文档未同步不算完成。")
+        parts.append("必读: %s/workflow.md 与 %s；回答“接下来做什么/进度”前必须先核对阶段清单与缺口；推进或改受保护文件只能用 scripts/workflow_gate.py；文档未同步不算完成。" % (STATE_DIR, STATE_REL))
     else:
-        parts.append("回答“接下来做什么/进度”/改源码前，先核对 project/workflow.md 阶段清单与缺口；受保护文件门禁会拦截并要求用户选择补齐或跳过。")
+        parts.append("回答“接下来做什么/进度”/改源码前，先核对 %s/workflow.md 阶段清单与缺口；受保护文件门禁会拦截并要求用户选择补齐或跳过。" % STATE_DIR)
     return "\n".join(parts)
 
 
@@ -1686,7 +1823,7 @@ def hook_session_start():
     st = load_state()
     if not st:
         return 0
-    graph = load_graph()
+    graph = effective_graph(st, load_graph())
     _emit_hook_context("SessionStart", _short_context(st, graph, "SessionStart"))
     log_line("hook SessionStart stage=%s" % st.get("current_stage"))
     return 0
@@ -1696,7 +1833,7 @@ def hook_user_prompt():
     st = load_state()
     if not st:
         return 0
-    graph = load_graph()
+    graph = effective_graph(st, load_graph())
     _emit_hook_context("UserPromptSubmit", _short_context(st, graph, "UserPromptSubmit"))
     log_line("hook UserPromptSubmit stage=%s" % st.get("current_stage"))
     return 0
@@ -1716,7 +1853,7 @@ def hook_pre_write(data):
     st = load_state()
     if not st:
         return 0
-    graph = load_graph()
+    graph = effective_graph(st, load_graph())
     policy = load_policy()
     tool_input = data.get("tool_input") or {}
     raw = tool_input.get("file_path") or tool_input.get("path") or ""

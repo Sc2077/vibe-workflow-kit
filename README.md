@@ -6,14 +6,22 @@
 
 ```bash
 # 1) 安装入口（每台开发机一次；从 GitHub 按 tag 拉取，自动探测已装 Agent）
-curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.0.0/scripts/install.py -o install.py
-python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.0.0 --agent auto
+curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.1.0/scripts/install.py -o install.py
+python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.1.0 --agent auto
 
 # 2) 在目标项目根目录初始化（自动识别新/旧项目，零覆盖）
-python ~/.vibe-workflow/cache/1.0.0/scripts/workflow_init.py --auto-detect
+python ~/.vibe-workflow/cache/1.1.0/scripts/workflow_init.py --auto-detect
 ```
 
-装了 Skill 的 Agent 里也可以用 `/vibe-workflow init` 触发第 2 步。初始化后项目**自包含**，日常运行只依赖项目内的 `AGENTS.md`、`project/workflow.md` 与 `scripts/workflow_gate.py`，不再需要网络或 GitHub。
+如果第 1 步的 `curl` 在某些网络环境报 TLS 握手失败（如 Windows schannel 无法访问 `raw.githubusercontent.com`），改用下面任一备用方式获取 `install.py`，再执行同一条 `python install.py ...`：
+
+```bash
+# 备用 A：从 GitHub 仓库页面直接下载 scripts/install.py 到本地
+# 备用 B：从 tag 归档提取（走 codeload，纯 Python）
+python -c "import io,urllib.request,zipfile;u='https://codeload.github.com/Sc2077/vibe-workflow-kit/zip/refs/tags/v1.1.0';z=zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(u).read()));open('install.py','wb').write(z.read(next(n for n in z.namelist() if n.endswith('/scripts/install.py'))))"
+```
+
+装了 Skill 的 Agent 里也可以用 `/vibe-workflow init` 触发第 2 步。初始化后项目**自包含**，日常运行只依赖项目内的 `AGENTS.md`、`{隔离目录}/workflow.md` 与 `scripts/workflow_gate.py`，不再需要网络或 GitHub。
 
 ## 自动识别与零覆盖
 
@@ -21,12 +29,15 @@ python ~/.vibe-workflow/cache/1.0.0/scripts/workflow_init.py --auto-detect
 
 | 探测项 | 行为 |
 | --- | --- |
-| 已初始化（存在 `project/project_state.yaml`） | 不重跑 init，提示运行 `status` 或 `upgrade_workflow.py` |
-| 空目录 / 无代码 | 生成全套骨架（`standard`），从 S1 起草 PRD 起步 |
-| 已有代码与文档 | 推断代码根、列出路径冲突与已有文档，仅写入缺失文件，**不覆盖任何业务文档** |
+| 已初始化（存在任一 `project_state.yaml`） | 不重跑 init，提示运行 `status` 或 `upgrade_workflow.py` |
+| 空目录 / 无代码 | 选 `standard` 档，生成全套骨架，从 S1 起草 PRD 起步 |
+| 已有代码与文档 | 选 `incremental` 档（跳过 S3 排期），推断代码根、列出已有文档，仅写入缺失文件，**不覆盖任何业务文档** |
+| 命中 `project/` 同名门禁产物 | 自动改隔离目录为 `workflow-state/` 并写 `.vibe-workflow-state-dir` 指针，旧文件完全不被门禁认作自己的产物 |
 | 已装 Agent | 写入对应入口与 Hook，合并配置而不覆盖已有条目 |
 
-已有项目接入时**不需要清洗或转换旧文档**：旧文件留在 `docs/` / `README.md` 原样不动，作为 `project/inputs/` 的背景输入；新规范产物只覆盖本期范围，用链接指向历史档案。初始化必须生成的只有 3 个工作流运行文件（`project_state.yaml`、`stage_graph.yaml`、`gate_policy.yaml`），其余按阶段和按需具备。
+可用 `--profile standard|incremental|maintenance` 显式覆盖：`maintenance` 跳过 S1–S3、从 S4 起步并关闭严格结构校验，适合小改/热修；`standard` 与 `incremental` 默认开启轻量结构校验。
+
+已有项目接入时**不需要清洗或转换旧文档**：旧文件留在 `docs/` / `README.md` 原样不动，作为 `{隔离目录}/inputs/` 的背景输入；新规范产物只覆盖本期范围，用链接指向历史档案。初始化必须生成的只有 3 个工作流运行文件（`project_state.yaml`、`stage_graph.yaml`、`gate_policy.yaml`），其余按阶段和按需具备。
 
 ## 目录
 
@@ -68,7 +79,7 @@ vibe-workflow-kit/
 **不自动更新**：状态文件记录 `kit_version`，`status` 只提示有新版本；升级必须显式执行：
 
 ```bash
-python ~/.vibe-workflow/cache/1.0.0/scripts/upgrade_workflow.py --to v1.1.0 --target <项目根>
+python ~/.vibe-workflow/cache/1.1.0/scripts/upgrade_workflow.py --to v1.2.0 --target <项目根>
 ```
 
 `upgrade` 仅替换 kit 自身资产（`scripts/workflow_gate.py`、`workflow/templates/`），升级前备份到 `.vibe-workflow/backups/<旧版本>/`；**不重装入口、不重跑 init、不触碰业务文档与阶段/冻结/审核记录**，支持按备份回滚。
@@ -79,12 +90,12 @@ python ~/.vibe-workflow/cache/1.0.0/scripts/upgrade_workflow.py --to v1.1.0 --ta
 - **版本化冻结**：`freeze` 记录 SHA-256，被改会要求 `unfreeze` 并评估回退；
 - **人工门不可自批**：S1/S2/S3/S4/S8 必须 `--by user`；
 - **文档同步是完成条件**：`pending_doc_sync` 非空不能过 S5；
-- **S7 双硬门**：`bug-recall` 召回与「复用缺陷模式核查」章节校验、`finding-add`/`finding-set` 台账（P0/P1 全关闭）。
+- **S7 双硬门**：`bug-recall` 召回与「复用缺陷模式核查」章节校验、`finding-add`/`finding-set` 台账（P0/P1 全关闭）；
+- **轻量结构校验**（`standard` / `incremental` 默认开启）：S1 校验 PRD 的 `R-xxx`、`AC-xxx-x`、Given/When/Then、明确不做项；S4 校验同行 `R→AC→T` 映射；S6 校验 `ac-coverage.md` 的 AC 集合与 PRD 对齐；`maintenance` 档可关闭；
+- **profile 分支**：`stage_graph.yaml` 的 `profiles:` 定义 `skip_stages` / `skip_artifacts` / `skip_freezes` / `strict_doc_schema` / `start_stage`，门禁按状态文件的 `profile` 在内存中裁剪，不改写磁盘配置。
 
 ## 已知限制
 
-- `profile: standard` 已实现，轻量 `incremental` / `maintenance` 档若需分支逻辑需扩展 `stage_graph.yaml` 与门禁脚本；
-- 阶段产物默认只校验「存在且非空」，不解析正文结构；已有项目若原本就有 `project/prd/PRD.md` 等同名产物，门禁会直接认作本阶段产物，需在 S1/S4 人工核对结构与口径，必要时扩写或改隔离路径；需要强追溯校验时可自行扩展 `stage_exit_problems()`；
 - Hook 只拦写文件工具，无法拦 `Bash` 直接改文件；团队可加 CI / pre-commit 兜底；
 - 嵌入式 YAML 子集仅支持本项目生成的写法，勿用 tab、锚点或复杂 flow 语法手改状态文件；
 - 门禁目标是防 AI 走错或漏步骤，不是防人恶意篡改。
