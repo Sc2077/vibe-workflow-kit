@@ -2,8 +2,8 @@
 """跨 Agent 通用安装器：从 GitHub 按 tag 安装 vibe-workflow-kit 入口。
 
 用法（任何终端、任何 Agent 对话中均可执行）:
-  curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.3.0/scripts/install.py -o install.py
-  python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.3.0 [--agent auto] [--force]
+  curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.3.1/scripts/install.py -o install.py
+  python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.3.1 [--agent auto] [--force]
 
 做的事:
   1. 按不可变 tag 下载 kit 到 ~/.vibe-workflow/cache/<version>/（可选 sha256 校验）；
@@ -30,16 +30,28 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 CACHE_ROOT = Path.home() / ".vibe-workflow" / "cache"
-HOOK_EVENTS = {
-    "SessionStart": {"command": 'python "scripts/workflow_gate.py" session-start'},
-    "UserPromptSubmit": {"command": 'python "scripts/workflow_gate.py" user-prompt'},
-    "PreToolUse": {"matcher": "Write|Edit|MultiEdit|NotebookEdit",
-                   "command": 'python "scripts/workflow_gate.py" pre-write'},
+HOOK_SUBCOMMANDS = {
+    "SessionStart": "session-start",
+    "UserPromptSubmit": "user-prompt",
+    "PreToolUse": "pre-write",
 }
+HOOK_MATCHERS = {"PreToolUse": "Write|Edit|MultiEdit|NotebookEdit"}
+
+
+def hook_events(root):
+    """Hook 命令必须用项目内绝对路径：WorkBuddy/Qoder 执行 hook 时 cwd 不一定是项目根。"""
+    gate = (Path(root).resolve() / "scripts" / "workflow_gate.py").as_posix()
+    events = {}
+    for event, sub in HOOK_SUBCOMMANDS.items():
+        spec = {"command": 'python "%s" %s' % (gate, sub)}
+        if event in HOOK_MATCHERS:
+            spec["matcher"] = HOOK_MATCHERS[event]
+        events[event] = spec
+    return events
 
 
 def parse_args(argv):
-    opts = {"repo": None, "version": "v1.3.0", "agent": "auto", "sha256": None, "target": None, "force": False}
+    opts = {"repo": None, "version": "v1.3.1", "agent": "auto", "sha256": None, "target": None, "force": False}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -115,7 +127,9 @@ def fetch_kit(slug, version, expected_sha):
     return dest
 
 
-def merge_hooks(path):
+def merge_hooks(path, root):
+    """归一化已有的 workflow_gate hook：修正相对路径、去除重复条目。"""
+    desired = hook_events(root)
     data = {}
     if path.exists():
         try:
@@ -124,15 +138,32 @@ def merge_hooks(path):
             print("  跳过 %s（JSON 解析失败: %s）" % (path, exc))
             return
     hooks = data.setdefault("hooks", {})
-    for event, spec in HOOK_EVENTS.items():
+    for event, spec in desired.items():
         entries = hooks.setdefault(event, [])
-        existing = [h.get("command") for e in entries for h in (e.get("hooks") or [])]
-        if spec["command"] not in existing:
+        kept = []
+        matched = 0
+        for entry in entries:
+            hs = entry.get("hooks") or []
+            if not any("workflow_gate.py" in (h.get("command") or "") for h in hs):
+                kept.append(entry)
+                continue
+            matched += 1
+            if matched > 1:
+                continue
+            for h in hs:
+                if "workflow_gate.py" in (h.get("command") or ""):
+                    h["command"] = spec["command"]
+                    h["timeout"] = 30
+            if spec.get("matcher"):
+                entry["matcher"] = spec["matcher"]
+            kept.append(entry)
+        if matched == 0:
             entry = {}
             if spec.get("matcher"):
                 entry["matcher"] = spec["matcher"]
             entry["hooks"] = [{"type": "command", "command": spec["command"], "timeout": 30}]
-            entries.append(entry)
+            kept.append(entry)
+        hooks[event] = kept
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print("  已合并 hooks: %s" % path)
@@ -165,9 +196,9 @@ def install_entries(cache, root, agents, force=False):
                 else:
                     shutil.copyfile(skill_src, dst)
                     print("  %s Skill: %s" % ("已刷新" if dst.exists() else "已安装", dst))
-            merge_hooks(root / (".workbuddy" if agent == "workbuddy" else ".claude") / "settings.json")
+            merge_hooks(root / (".workbuddy" if agent == "workbuddy" else ".claude") / "settings.json", root)
         elif agent == "qoder":
-            merge_hooks(root / ".qoder" / "settings.json")
+            merge_hooks(root / ".qoder" / "settings.json", root)
         elif agent == "cursor":
             tpl = cache / "adapters" / "cursor" / "vibe-workflow.mdc.tmpl"
             dst = root / ".cursor" / "rules" / "vibe-workflow.mdc"

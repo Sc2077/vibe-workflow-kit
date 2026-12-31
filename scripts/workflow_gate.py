@@ -69,7 +69,7 @@ def _resolve_state_dir():
 
 STATE_DIR = _resolve_state_dir()
 KIT_REPO = "Sc2077/vibe-workflow-kit"
-KIT_VERSION = "1.3.0"
+KIT_VERSION = "1.3.1"
 STATE_PATH = ROOT / STATE_DIR / "project_state.yaml"
 GRAPH_PATH = ROOT / STATE_DIR / "stage_graph.yaml"
 POLICY_PATH = ROOT / STATE_DIR / "gate_policy.yaml"

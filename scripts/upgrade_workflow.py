@@ -2,7 +2,7 @@
 """显式升级已接入项目的工作流资产（不重装、不重跑 init、不碰业务文档）。
 
 用法:
-  python upgrade_workflow.py --to v1.3.0 [--target <项目根>] [--kit <缓存目录>]
+  python upgrade_workflow.py --to v1.3.1 [--target <项目根>] [--kit <缓存目录>]
 
 行为:
   - 跟随 .vibe-workflow-state-dir 指针定位隔离目录（project/ 或 workflow-state/ 等）；
@@ -57,7 +57,7 @@ def parse_args(argv):
         else:
             raise SystemExit("未知参数或缺少值: %s" % a)
     if not opts["to"]:
-        raise SystemExit("必须提供 --to <目标版本，如 v1.3.0>")
+        raise SystemExit("必须提供 --to <目标版本，如 v1.3.1>")
     return opts
 
 

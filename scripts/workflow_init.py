@@ -28,7 +28,7 @@ TEMPLATES = KIT_ROOT / "templates"
 ADAPTERS = KIT_ROOT / "adapters"
 GATE_SRC = Path(__file__).resolve().parent / "workflow_gate.py"
 VERSION_FILE = KIT_ROOT / "VERSION"
-KIT_VERSION = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.exists() else "1.3.0"
+KIT_VERSION = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.exists() else "1.3.1"
 
 CODE_HINTS = ["src", "app", "backend", "frontend", "web", "lib", "pkg", "server", "client"]
 BUILD_HINTS = ["package.json", "pyproject.toml", "requirements.txt", "pom.xml", "build.gradle", "go.mod", "Cargo.toml"]
@@ -182,7 +182,7 @@ def copy_new(src, dst, created, skipped):
 
 
 def merge_json_hooks(path, desired):
-    """向 {agent}/settings.json 合并 hooks，不覆盖既有条目。"""
+    """归一化 workflow_gate hook：修正相对路径、去除重复条目，保留其他 Agent 的 hook。"""
     data = {}
     if path.exists():
         try:
@@ -192,13 +192,30 @@ def merge_json_hooks(path, desired):
     hooks = data.setdefault("hooks", {})
     for event, spec in desired.items():
         entries = hooks.setdefault(event, [])
-        existing = [h.get("command") for e in entries for h in (e.get("hooks") or [])]
-        if spec["command"] not in existing:
+        kept = []
+        matched = 0
+        for entry in entries:
+            hs = entry.get("hooks") or []
+            if not any("workflow_gate.py" in (h.get("command") or "") for h in hs):
+                kept.append(entry)
+                continue
+            matched += 1
+            if matched > 1:
+                continue
+            for h in hs:
+                if "workflow_gate.py" in (h.get("command") or ""):
+                    h["command"] = spec["command"]
+                    h["timeout"] = 30
+            if spec.get("matcher"):
+                entry["matcher"] = spec["matcher"]
+            kept.append(entry)
+        if matched == 0:
             entry = {}
             if spec.get("matcher"):
                 entry["matcher"] = spec["matcher"]
             entry["hooks"] = [{"type": "command", "command": spec["command"], "timeout": 30}]
-            entries.append(entry)
+            kept.append(entry)
+        hooks[event] = kept
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return None
@@ -206,7 +223,8 @@ def merge_json_hooks(path, desired):
 
 def install_agents(root, agents, mapping, created, notes):
     """按探测结果写入各 Agent 的入口与 Hook 配置。"""
-    gate_cmd = lambda sub: 'python "scripts/workflow_gate.py" %s' % sub
+    gate = (root.resolve() / "scripts" / "workflow_gate.py").as_posix()
+    gate_cmd = lambda sub: 'python "%s" %s' % (gate, sub)
     hook_events = {
         "SessionStart": {"command": gate_cmd("session-start")},
         "UserPromptSubmit": {"command": gate_cmd("user-prompt")},
