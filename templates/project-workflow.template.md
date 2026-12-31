@@ -67,8 +67,8 @@
 - 协议：由独立只读审核角色执行（例如 Qoder 自定义审核 Agent，禁写工具）；只允许写 `reviews/` 报告，不改源码/契约/数据；结论用 `workflow/templates/review.template.md`；阻塞项回 S5 修复，修复后基于新 diff 复审。
 - 硬门 1（缺陷模式召回）：审核前执行 `python scripts/workflow_gate.py bug-recall --paths "..." --module "..." --keywords "..."`；报告必须含「复用缺陷模式核查」章节并对召回记录逐条给结论，否则 `review-add` 拒绝。
 - 硬门 2（发现台账）：`finding-add` 登记发现，`finding-set` 流转状态；P0/P1 未全部 `verified`/`accepted_risk` 不能通过 S7（`accepted_risk` 需用户确认）。
-- 完成判据：最新审核记录在 `reviews.latest`，结论为 PASS 或 PASS WITH GAPS，且未关闭阻塞项为 0，报告文件存在，台账无未关闭 P0/P1。
-- 记录命令：`python scripts/workflow_gate.py review-add S7 --file reviews/S7-rN.md --verdict PASS --open-blockers 0`，然后 `approve S7 --by machine` → `advance`。
+- 完成判据：最新审核记录在 `reviews.latest`，结论为 PASS 或 PASS WITH GAPS，且未关闭阻塞项为 0，报告文件存在且 `report_sha256` / 证据哈希与磁盘一致，台账无未关闭 P0/P1。
+- 记录命令：`python scripts/workflow_gate.py review-add S7 --file reviews/S7-rN.md --verdict PASS --open-blockers 0 --evidence reviews/manifest.txt`，然后 `approve S7 --by machine` → `advance`。
 
 ### S8 人工测试验收
 - 输入：通过 S7 的增量。
@@ -99,14 +99,16 @@
 ## 门禁脚本速查
 
 ```bash
-python scripts/workflow_gate.py status                 # 看阶段/冻结/缺口/下一步
+python scripts/workflow_gate.py status                 # 看阶段/冻结/缺口/下一步/stop_reason
+python scripts/workflow_gate.py status --json          # 结构化状态/缺口/证据/停止原因集合
+python scripts/workflow_gate.py check-exit S6          # 执行冻结检查清单并校验阶段完成条件
 python scripts/workflow_gate.py check-entry S2         # 仅校验前置（不通过退出码 3）
 python scripts/workflow_gate.py enter S2
 python scripts/workflow_gate.py freeze prd
 python scripts/workflow_gate.py unfreeze prd --reason "原因"
 python scripts/workflow_gate.py approve S1 --by user
 python scripts/workflow_gate.py advance
-python scripts/workflow_gate.py review-add S7 --file reviews/S7-r1.md --verdict PASS --open-blockers 0
+python scripts/workflow_gate.py review-add S7 --file reviews/S7-r1.md --verdict PASS --open-blockers 0 --evidence reviews/manifest.txt
 python scripts/workflow_gate.py override S5 --missing "..." --reason "..."
 python scripts/workflow_gate.py pending-add "..."
 python scripts/workflow_gate.py pending-clear 1

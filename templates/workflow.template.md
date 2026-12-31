@@ -82,8 +82,8 @@
 - 协议：独立只读审核子代理（`reviews/` 外禁写）；结论按 `workflow/templates/review.template.md`。
 - 审核前硬门：先运行 `bug-recall`，报告必须含「复用缺陷模式核查」章节并逐条给出结论。
 - 审核发现写入 `reviews/findings.yaml`（`finding-add` / `finding-set`），P0/P1 全部 `verified` 或 `accepted_risk` 才能出审。
-- 完成判据：`reviews.latest` 结论 PASS 或 PASS WITH GAPS 且 `open_blockers=0`、报告存在、台账无未关闭 P0/P1。
-- `review-add S7 --file reviews/S7-rN.md --verdict ... --open-blockers 0` → `approve S7 --by machine` → `advance`。
+- 完成判据：`reviews.latest` 结论 PASS 或 PASS WITH GAPS 且 `open_blockers=0`、报告存在、台账无未关闭 P0/P1；审核结论绑定报告与证据 sha256（任意事后改动都会让门禁失效）。
+- `review-add S7 --file reviews/S7-rN.md --verdict ... --open-blockers 0 --evidence reviews/manifest.txt` → `approve S7 --by machine` → `advance`。
 
 ### S8 人工测试验收
 - 输出：`project/acceptance.md`。
@@ -118,7 +118,9 @@
 ## 门禁脚本速查
 
 ```bash
-python scripts/workflow_gate.py status
+python scripts/workflow_gate.py status                 # 含 stop_reason 与固定退出码
+python scripts/workflow_gate.py status --json          # 结构化状态/缺口/冻结/证据/停止原因表
+python scripts/workflow_gate.py check-exit S6          # 执行冻结检查清单并校验阶段完成条件
 python scripts/workflow_gate.py check-entry S2
 python scripts/workflow_gate.py enter S2
 python scripts/workflow_gate.py freeze prd
@@ -126,7 +128,7 @@ python scripts/workflow_gate.py unfreeze prd --reason "原因"
 python scripts/workflow_gate.py approve S1 --by user
 python scripts/workflow_gate.py advance
 python scripts/workflow_gate.py block S5 --reason "原因"; python scripts/workflow_gate.py unblock S5
-python scripts/workflow_gate.py review-add S7 --file reviews/S7-r1.md --verdict PASS --open-blockers 0
+python scripts/workflow_gate.py review-add S7 --file reviews/S7-r1.md --verdict PASS --open-blockers 0 --evidence reviews/manifest.txt
 python scripts/workflow_gate.py finding-add RV-S7-01 --level P1 --title "..." --evidence "..."
 python scripts/workflow_gate.py finding-set RV-S7-01-P1-01 --status verified --evidence "..."
 python scripts/workflow_gate.py bug-recall --paths "{{CODE_ROOTS}}/..." --module "..." --keywords "..."
@@ -138,6 +140,12 @@ python scripts/workflow_gate.py override S5 --missing "..." --reason "..."
 python scripts/workflow_gate.py pending-add "..."; python scripts/workflow_gate.py pending-clear 1
 python scripts/workflow_gate.py policy-add code_roots "{{CODE_ROOTS}}"
 ```
+
+## 冻结检查清单与审核证据
+
+- 阶段可在 `stage_graph.yaml` 声明 `checks:`（固定 argv 列表或字符串，不允许 shell 元字符）；`approve` / `advance` / `check-exit` 实际执行，任何一条失败即阻断。清单哈希随 `freeze` 绑定进 `checks_sha256`，改清单需 `unfreeze` 后重走。
+- `review-add` 自动绑定审核报告 `report_sha256`，并支持 `--evidence <path>` 重复登记证据文件哈希；可在 `gate_policy.yaml` 配 `required_evidence` 按阶段强制必需证据。
+- 任何门禁拒绝都输出封闭 `STOP_REASON` 与固定退出码；`status --json` 给出结构化缺口、证据与允许的停止原因集合。
 
 ## Hook 说明（`.qoder/settings.json`）
 

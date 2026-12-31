@@ -12,3 +12,8 @@ confirm_sensitive_globs:
   - "*privacy*"
   - "*rubric*"
   - "*prompt*"
+# 可选：审核证据绑定（report_sha256 自动绑定；这里列出每次审核必须 --evidence 登记的文件）
+# required_evidence:
+#   S7: [reviews/manifest.txt]
+# 可选：冻结检查清单的单条命令超时（秒，默认 600）
+# check_timeout: 600

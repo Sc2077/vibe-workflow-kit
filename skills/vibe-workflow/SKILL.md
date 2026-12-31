@@ -74,8 +74,9 @@ description: 带阶段门禁的 Spec 驱动开发流程操作手册。当项目�
 - 使用只读审核角色（独立上下文，禁写源码/契约/数据，只写 `reviews/` 报告）。
 - 按 `workflow/templates/review.template.md` 输出：验收标准逐条判定（带证据）、契约/文档同步核对、P0/P1/P2 问题清单、阻塞项关闭表、未验证项、裁决。
 - 有不通过项：`review-add S7 --file reviews/S7-rN.md --verdict FAIL --open-blockers N`，回 S5 修复（必要时用 `enter S5` 或说明返工），修完基于新 diff 复审，轮次 `round+1`。
-- 通过后 `review-add S7 --file ... --verdict PASS --open-blockers 0` → `approve S7 --by machine` → `advance`。
+- 通过后 `review-add S7 --file ... --verdict PASS --open-blockers 0 --evidence reviews/manifest.txt`（自动绑定报告 sha256，可重复传 `--evidence`）→ `approve S7 --by machine` → `advance`。
 - 不接收执行者的口头结论；只看代码、diff、测试与文档证据。
+- 所有门禁拒绝输出封闭 `STOP_REASON` 与固定退出码；`status --json` 给结构化缺口与证据状态。
 
 ### S8 人工验收
 - 写 `project/acceptance.md`：验收用例、用户实际操作结果、遗留问题、是否允许进入下一迭代。

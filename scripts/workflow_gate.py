@@ -9,7 +9,9 @@ CLI（在项目根目录执行）:
   python scripts/workflow_gate.py advance
   python scripts/workflow_gate.py freeze prd
   python scripts/workflow_gate.py unfreeze prd --reason "需求变更 CR-01"
-  python scripts/workflow_gate.py review-add S7 --file reviews/S7-r1.md --verdict PASS --open-blockers 0
+  python scripts/workflow_gate.py review-add S7 --file reviews/S7-r1.md --verdict PASS --open-blockers 0 --evidence reviews/manifest.txt
+  python scripts/workflow_gate.py status --json
+  python scripts/workflow_gate.py check-exit S6
   python scripts/workflow_gate.py override S5 --missing "S4 未批准" --reason "先搭骨架"
   python scripts/workflow_gate.py pending-add "PRD 待补隐私段"
   python scripts/workflow_gate.py pending-clear 1
@@ -38,6 +40,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -79,6 +83,31 @@ BUGS_INDEX_REL = "docs/bugs/index.yaml"
 PROTECTED = {STATE_REL, GRAPH_REL, POLICY_REL, FINDINGS_REL, BUGS_INDEX_REL}
 VALID_STAGE_STATUSES = ("todo", "doing", "blocked", "review", "approved", "done")
 VALID_FINDING_STATUSES = ("open", "fixed", "verified", "accepted_risk", "rejected")
+# 封闭的停止原因与固定退出码：任何门禁拒绝都给出明确 STOP_REASON，不以含糊的「未完成」结束
+STOP_REASONS = {
+    "OK": 0,
+    "GATE_UNMET": 1,
+    "ENTRY_MISSING": 3,
+    "CHECK_FAILED": 4,
+    "EVIDENCE_INVALID": 5,
+    "REVIEW_BLOCKED": 6,
+    "PENDING_DOC_SYNC": 7,
+    "HUMAN_GATE_REQUIRED": 8,
+    "FREEZE_INVALID": 9,
+    "DOC_SCHEMA_INVALID": 10,
+    "MISSING_ARTIFACT": 11,
+}
+# 分类优先级：更具体的原因优先于笼统的 GATE_UNMET
+_STOP_PATTERNS = [
+    ("FREEZE_INVALID", ("冻结文件", "冻结项 ", "冻结检查清单被修改")),
+    ("EVIDENCE_INVALID", ("证据", "report_sha256", "审核报告被修改")),
+    ("CHECK_FAILED", ("冻结检查清单",)),
+    ("REVIEW_BLOCKED", ("审核",)),
+    ("HUMAN_GATE_REQUIRED", ("人工门",)),
+    ("PENDING_DOC_SYNC", ("待同步文档",)),
+    ("DOC_SCHEMA_INVALID", ("缺少需求编号", "缺少验收标准编号", "缺少 Given/When/Then", "缺少「明确不做项」", "规格缺少", "缺少同行", "AC 覆盖", "缺少 AC 覆盖")),
+    ("MISSING_ARTIFACT", ("缺产物",)),
+]
 
 
 def norm_path(rel):
@@ -531,6 +560,18 @@ def freeze_paths(graph, fname):
     return list(fnode.get("paths") or [])
 
 
+def _freeze_checks_digest(graph, fname):
+    """把关联阶段声明的冻结检查清单摘要绑定到冻结项：清单变更必须 unfreeze 后重走。"""
+    cmds = []
+    for sid, node in sorted((graph.get("stages") or {}).items()):
+        if fname in (node.get("freezes") or []) and node.get("checks"):
+            for c in node["checks"]:
+                cmds.append("%s: %s" % (sid, c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)))
+    if not cmds:
+        return None
+    return hashlib.sha256("\n".join(cmds).encode("utf-8")).hexdigest()
+
+
 def freeze_problems(graph, st, fname):
     problems = []
     fstate = (st.get("freezes") or {}).get(fname) or {}
@@ -545,6 +586,12 @@ def freeze_problems(graph, st, fname):
             continue
         if hashes.get(rel) != sha256_file(p):
             problems.append("冻结文件被修改（hash 不一致）: %s，需 unfreeze 后重走流程" % rel)
+    digest = _freeze_checks_digest(graph, fname)
+    recorded = fstate.get("checks_sha256")
+    if recorded and recorded != digest:
+        problems.append("冻结检查清单被修改（hash 不一致）: %s，需 unfreeze 后重走流程" % fname)
+    elif digest and not recorded:
+        problems.append("冻结项 %s 缺少 checks_sha256，需重新 freeze 绑定检查清单" % fname)
     return problems
 
 
@@ -596,6 +643,116 @@ def effective_graph(st, graph):
         for f in skip_fz:
             freezes.pop(f, None)
     return g
+
+
+_SHELL_META = set(";|&<>$`\n\r")
+
+
+def _run_stage_checks(stage, graph):
+    """执行阶段冻结检查清单：固定 argv、不经 shell，任何一条失败即阻断。"""
+    node = (graph.get("stages") or {}).get(stage) or {}
+    checks = node.get("checks") or []
+    if not checks:
+        return []
+    policy = load_policy()
+    try:
+        timeout = int(policy.get("check_timeout") or 600)
+    except Exception:
+        timeout = 600
+    problems = []
+    for item in checks:
+        if isinstance(item, list):
+            argv = [str(x) for x in item]
+            cmd = " ".join(argv)
+        else:
+            cmd = str(item).strip()
+            if any(c in cmd for c in _SHELL_META):
+                problems.append("冻结检查清单不允许 shell 元字符: %s" % cmd)
+                continue
+            try:
+                argv = shlex.split(cmd)
+            except ValueError as exc:
+                problems.append("冻结检查清单解析失败: %s (%s)" % (cmd, exc))
+                continue
+        if not argv:
+            continue
+        try:
+            res = subprocess.run(argv, cwd=str(ROOT), shell=False, capture_output=True,
+                                 text=True, timeout=timeout, errors="replace")
+        except FileNotFoundError:
+            problems.append("冻结检查清单命令不存在: %s" % cmd)
+            continue
+        except subprocess.TimeoutExpired:
+            problems.append("冻结检查清单超时（%ss）: %s" % (timeout, cmd))
+            continue
+        except Exception as exc:
+            problems.append("冻结检查清单执行异常: %s (%s)" % (cmd, exc))
+            continue
+        if res.returncode != 0:
+            tail = ((res.stderr or "") + "\n" + (res.stdout or "")).strip().splitlines()
+            tail = " | ".join(tail[-3:])[:300]
+            problems.append("冻结检查清单失败: %s (exit=%s)%s" % (cmd, res.returncode, (" | " + tail) if tail else ""))
+    return problems
+
+
+def _evidence_problems(stage, st, graph):
+    """审核结论绑定报告与证据 sha256：事后修改或缺失证据即让门禁失效。"""
+    node = (graph.get("stages") or {}).get(stage) or {}
+    if not node.get("needs_review"):
+        return []
+    rv = (st.get("reviews") or {}).get("latest") or {}
+    if not rv:
+        return []
+    req = ((load_policy().get("required_evidence") or {}).get(stage) or [])
+    # 升级前的历史审核记录没有 evidence_bound 标记：默认静默兼容，
+    # 显式配置 required_evidence 时才要求用当前版本重新 review-add 绑定证据。
+    if not rv.get("evidence_bound"):
+        return ["审核记录未绑定证据哈希，请用当前版本重新 review-add"] if req else []
+    problems = []
+    rep = rv.get("report") or ""
+    rsha = rv.get("report_sha256")
+    rp = resolve_path(rep) if rep else None
+    if not rep or rp is None or not rp.exists() or rp.stat().st_size == 0:
+        problems.append("审核报告文件缺失: %s" % rep)
+    elif not rsha:
+        problems.append("审核记录缺少 report_sha256（证据未绑定），请用当前版本重新 review-add")
+    elif sha256_file(rp) != rsha:
+        problems.append("审核报告被修改（hash 不一致）: %s，证据链已失效" % rep)
+    paths = set()
+    for item in rv.get("evidence") or []:
+        if not isinstance(item, dict):
+            problems.append("审核证据记录格式无效: %r" % item)
+            continue
+        rel = str(item.get("path") or "")
+        digest = item.get("sha256")
+        paths.add(rel)
+        p = resolve_path(rel)
+        if not rel or not p.exists() or p.stat().st_size == 0:
+            problems.append("审核证据缺失: %s" % rel)
+        elif not digest:
+            problems.append("审核证据缺少 sha256: %s" % rel)
+        elif sha256_file(p) != digest:
+            problems.append("审核证据被修改（hash 不一致）: %s，证据链已失效" % rel)
+    for rel in req:
+        if rel not in paths:
+            problems.append("审核缺少必需证据: %s（请 review-add --evidence %s）" % (rel, rel))
+    return problems
+
+
+def classify_problems(problems):
+    """把任意缺口文本归入封闭的 STOP_REASONS 集合，返回 (reason, exit_code)。"""
+    if not problems:
+        return "OK", STOP_REASONS["OK"]
+    text = " ".join(str(p) for p in problems)
+    for reason, keys in _STOP_PATTERNS:
+        if any(k in text for k in keys):
+            return reason, STOP_REASONS[reason]
+    return "GATE_UNMET", STOP_REASONS["GATE_UNMET"]
+
+
+def _stop_line(problems):
+    reason, code = classify_problems(problems)
+    return "STOP_REASON=%s exit=%d" % (reason, code), code
 
 
 def _doc_schema_problems(stage, st, graph):
@@ -653,7 +810,7 @@ def _doc_schema_problems(stage, st, graph):
     return problems
 
 
-def stage_exit_problems(stage, st, graph):
+def stage_exit_problems(stage, st, graph, run_checks=False):
     problems = []
     g = effective_graph(st, graph)
     node = (g.get("stages") or {}).get(stage) or {}
@@ -694,6 +851,9 @@ def stage_exit_problems(stage, st, graph):
             except Exception as exc:
                 problems.append("审核发现台账读取失败: %s" % exc)
     problems.extend(_doc_schema_problems(stage, st, graph))
+    problems.extend(_evidence_problems(stage, st, graph))
+    if run_checks:
+        problems.extend(_run_stage_checks(stage, graph))
     return problems
 
 
@@ -731,12 +891,48 @@ def cmd_status(args):
     st = load_state()
     graph = effective_graph(st, load_graph()) if st else load_graph()
     if not st:
+        if "--json" in args:
+            print(json.dumps({"stop_reason": "ENTRY_MISSING",
+                              "exit_code": STOP_REASONS["ENTRY_MISSING"],
+                              "error": "未找到 %s，项目尚未初始化工作流。" % STATE_REL}, ensure_ascii=False, indent=2))
+            return STOP_REASONS["ENTRY_MISSING"]
         print("未找到 %s，项目尚未初始化工作流。" % STATE_REL)
         return 1
     cur = st.get("current_stage", "?")
+    missing = check_entry_missing(cur, st, graph)
+    exit_probs = stage_exit_problems(cur, st, graph)
+    reason, code = classify_problems(missing + exit_probs)
+    if "--json" in args:
+        node = (graph.get("stages") or {}).get(cur) or {}
+        payload = {
+            "project": st.get("project_name"),
+            "profile": st.get("profile"),
+            "iteration": st.get("current_iteration", 1),
+            "state_dir": STATE_DIR,
+            "current_stage": cur,
+            "stage_name": stage_name(graph, cur),
+            "stage_status": status_of(st, cur),
+            "next_action": st.get("next_action") or "",
+            "stop_reason": reason,
+            "exit_code": code,
+            "allowed_stop_reasons": STOP_REASONS,
+            "entry_gaps": [{"code": classify_problems([m])[0], "message": m} for m in missing],
+            "exit_gaps": [{"code": classify_problems([p])[0], "message": p} for p in exit_probs],
+            "checks": [c if isinstance(c, str) else " ".join(str(x) for x in c)
+                       for c in (node.get("checks") or [])],
+            "freezes": {fname: {"frozen": bool(f.get("frozen")),
+                                "problems": freeze_problems(graph, st, fname) if f.get("frozen") else []}
+                        for fname, f in (st.get("freezes") or {}).items()},
+            "pending_doc_sync": [str(x) for x in (st.get("pending_doc_sync") or [])],
+            "open_overrides": [str(x.get("id")) for x in open_overrides(st)],
+            "latest_review": (st.get("reviews") or {}).get("latest") or None,
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
     print("项目: %s | 配置: %s | 迭代: %s" % (st.get("project_name"), st.get("profile"), st.get("current_iteration", 1)))
     print("当前阶段: %s %s [%s]" % (cur, stage_name(graph, cur), status_of(st, cur)))
     print("next_action: %s" % (st.get("next_action") or ""))
+    print("stop_reason: %s (exit=%d)" % (reason, code))
     print("阶段状态:")
     for sid in (graph.get("stages") or {}):
         print("  %s %-16s %s" % (sid, stage_name(graph, sid), status_of(st, sid)))
@@ -754,14 +950,13 @@ def cmd_status(args):
     print("未关闭跳过记录: %s" % (", ".join(str(x.get("id")) for x in ovs) if ovs else "无"))
     rv = (st.get("reviews") or {}).get("latest") or {}
     if rv:
-        print("最新审核: %s stage=%s verdict=%s open_blockers=%s report=%s"
-              % (rv.get("id", ""), rv.get("stage"), rv.get("verdict"), rv.get("open_blockers"), rv.get("report")))
-    missing = check_entry_missing(cur, st, graph)
+        print("最新审核: %s stage=%s verdict=%s open_blockers=%s report=%s evidence=%s"
+              % (rv.get("id", ""), rv.get("stage"), rv.get("verdict"), rv.get("open_blockers"),
+                 rv.get("report"), len(rv.get("evidence") or [])))
     if missing:
         print("当前阶段前置缺口:")
         for m in missing:
             print("  - %s" % m)
-    exit_probs = stage_exit_problems(cur, st, graph)
     if exit_probs:
         print("当前阶段完成缺口:")
         for p in exit_probs:
@@ -782,8 +977,10 @@ def cmd_check_entry(args):
     print("PAUSE: 进入 %s（%s）的前置未完成：" % (stage, stage_name(graph, stage)))
     for m in missing:
         print("  - %s" % m)
+    stop, code = _stop_line(missing)
+    print(stop)
     print("请用户选择：1) 补齐前置后再进入；2) 跳过前置（用 override 记录后再进入）。")
-    return 3
+    return code
 
 
 def cmd_enter(args):
@@ -797,8 +994,10 @@ def cmd_enter(args):
             print("PAUSE: 进入 %s（%s）的前置未完成：" % (stage, stage_name(graph, stage)))
             for m in missing:
                 print("  - %s" % m)
+            stop, code = _stop_line(missing)
+            print(stop)
             print("未进入。请用户选择：补齐前置，或先运行 override 记录跳过后再 enter。")
-            return 3
+            return code
         print("已有用户确认的跳过记录 %s，带缺口进入 %s。" % (", ".join(str(x.get("id")) for x in ovs), stage))
     st["current_stage"] = stage
     set_status(st, stage, _active_status(stage))
@@ -817,6 +1016,19 @@ def _get_flag(args, name, default=None):
     return default
 
 
+def _get_flags(args, name):
+    """读取可重复出现的命令行参数，例如 --evidence a --evidence b。"""
+    res = []
+    i = 0
+    while i < len(args):
+        if args[i] == name and i + 1 < len(args):
+            res.append(args[i + 1])
+            i += 2
+        else:
+            i += 1
+    return res
+
+
 def cmd_approve(args):
     stage = args[0]
     by = _get_flag(args, "--by", "")
@@ -828,16 +1040,19 @@ def cmd_approve(args):
     if stage != st.get("current_stage"):
         print("拒绝: 只能批准当前阶段 %s，不能批准 %s。" % (st.get("current_stage"), stage))
         return 1
-    probs = stage_exit_problems(stage, st, graph)
+    probs = stage_exit_problems(stage, st, graph, run_checks=True)
     if probs:
         print("拒绝: %s 完成条件未满足：" % stage)
         for p in probs:
             print("  - %s" % p)
-        return 1
+        stop, code = _stop_line(probs)
+        print(stop)
+        return code
     node = (graph.get("stages") or {}).get(stage) or {}
     if node.get("human_gate") and by != "user":
         print("拒绝: %s 是人工门，必须由用户确认后用 --by user 批准。" % stage)
-        return 1
+        print(_stop_line(["人工门必须由用户确认"])[0])
+        return STOP_REASONS["HUMAN_GATE_REQUIRED"]
     stages = st.setdefault("stages", {})
     entry = stages.setdefault(stage, {})
     entry["status"] = "approved"
@@ -857,12 +1072,14 @@ def cmd_advance(args):
     if status_of(st, cur) != "approved":
         print("拒绝推进: 当前阶段 %s 状态=%s，需先 approve。" % (cur, status_of(st, cur)))
         return 1
-    probs = stage_exit_problems(cur, st, graph)
+    probs = stage_exit_problems(cur, st, graph, run_checks=True)
     if probs:
         print("拒绝推进: %s 完成条件已失效：" % cur)
         for p in probs:
             print("  - %s" % p)
-        return 1
+        stop, code = _stop_line(probs)
+        print(stop)
+        return code
     next_map = graph.get("next") or {}
     nxt = next_map.get(cur)
     if not nxt:
@@ -911,10 +1128,15 @@ def cmd_freeze(args):
     fstate["frozen"] = True
     fstate["paths"] = paths
     fstate["sha256"] = hashes
+    digest = _freeze_checks_digest(graph, fname)
+    if digest:
+        fstate["checks_sha256"] = digest
+    else:
+        fstate.pop("checks_sha256", None)
     fstate["frozen_at"] = now_iso()
     save_state(st)
-    log_line("CLI freeze %s" % fname)
-    print("已冻结 %s: %s" % (fname, ", ".join(paths)))
+    log_line("CLI freeze %s (checks_bound=%s)" % (fname, bool(digest)))
+    print("已冻结 %s: %s%s" % (fname, ", ".join(paths), "（含检查清单哈希）" if digest else ""))
     return 0
 
 
@@ -950,15 +1172,32 @@ def cmd_review_add(args):
     report = _get_flag(args, "--file", "")
     verdict = _get_flag(args, "--verdict", "")
     blockers = _get_flag(args, "--open-blockers", "0")
+    evidence_paths = _get_flags(args, "--evidence")
     if not report or not verdict:
-        print("用法: review-add <stage> --file reviews/xxx.md --verdict PASS|PASS_WITH_GAPS|FAIL --open-blockers 0")
+        print("用法: review-add <stage> --file reviews/xxx.md --verdict PASS|PASS_WITH_GAPS|FAIL --open-blockers 0 [--evidence path ...]")
         return 1
     if verdict not in ("PASS", "PASS_WITH_GAPS", "FAIL"):
         print("拒绝: verdict 只能是 PASS / PASS_WITH_GAPS / FAIL。")
         return 1
-    if not resolve_path(report).exists():
-        print("拒绝: 审核报告不存在: %s" % report)
+    rp = resolve_path(report)
+    if not rp.exists() or rp.stat().st_size == 0:
+        print("拒绝: 审核报告不存在或为空: %s" % report)
         return 1
+    evidence = []
+    for rel in evidence_paths:
+        ep = resolve_path(rel)
+        if not ep.exists() or ep.stat().st_size == 0:
+            print("拒绝: 审核证据不存在或为空: %s" % rel)
+            print(_stop_line(["审核证据缺失: %s" % rel])[0])
+            return STOP_REASONS["EVIDENCE_INVALID"]
+        evidence.append({"path": rel, "sha256": sha256_file(ep)})
+    req = ((load_policy().get("required_evidence") or {}).get(stage) or [])
+    provided = set(evidence_paths)
+    missing_ev = [rel for rel in req if rel not in provided]
+    if missing_ev:
+        print("拒绝: 缺少必需审核证据: %s" % ", ".join(missing_ev))
+        print(_stop_line(["审核缺少必需证据: %s" % ", ".join(missing_ev)])[0])
+        return STOP_REASONS["EVIDENCE_INVALID"]
     st = load_state()
     if stage == "S7":
         probs = _bug_recall_gate_problems(st, report)
@@ -974,15 +1213,20 @@ def cmd_review_add(args):
         "id": "RV-%s-%02d" % (stage, seq),
         "stage": stage,
         "report": report,
+        "report_sha256": sha256_file(rp),
+        "evidence_bound": True,
         "verdict": verdict,
         "open_blockers": int(blockers),
+        "evidence": evidence,
         "round": seq,
         "recorded_at": now_iso(),
     }
     save_state(st)
-    log_line("CLI review-add %s verdict=%s blockers=%s report=%s" % (stage, verdict, blockers, report))
-    print("已记录审核 %s: stage=%s verdict=%s open_blockers=%s report=%s"
-          % (reviews["latest"]["id"], stage, verdict, blockers, report))
+    log_line("CLI review-add %s verdict=%s blockers=%s report=%s evidence=%s"
+             % (stage, verdict, blockers, report, len(evidence)))
+    print("已记录审核 %s: stage=%s verdict=%s open_blockers=%s report=%s report_sha256=%s evidence=%s 项"
+          % (reviews["latest"]["id"], stage, verdict, blockers, report,
+             reviews["latest"]["report_sha256"][:12], len(evidence)))
     return 0
 
 
@@ -2060,14 +2304,18 @@ def main(argv):
         return cmd_check_update(args)
     if cmd == "check-exit":
         stage = args[0]
-        probs = stage_exit_problems(stage, load_state(), load_graph())
+        st = load_state()
+        graph = effective_graph(st, load_graph())
+        probs = stage_exit_problems(stage, st, graph, run_checks=True)
         if not probs:
             print("OK: %s 完成条件已满足。" % stage)
             return 0
         print("未满足 %s 完成条件：" % stage)
         for p in probs:
             print("  - %s" % p)
-        return 1
+        stop, code = _stop_line(probs)
+        print(stop)
+        return code
     print("未知命令: %s" % cmd, file=sys.stderr)
     return 1
 

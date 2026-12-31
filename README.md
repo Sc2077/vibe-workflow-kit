@@ -99,7 +99,32 @@ python ~/.vibe-workflow/cache/1.2.0/scripts/upgrade_workflow.py --to v1.2.0 --ta
 - **文档同步是完成条件**：`pending_doc_sync` 非空不能过 S5；
 - **S7 双硬门**：`bug-recall` 召回与「复用缺陷模式核查」章节校验、`finding-add`/`finding-set` 台账（P0/P1 全关闭）；
 - **轻量结构校验**（`standard` / `incremental` 默认开启）：S1 校验 PRD 的 `R-xxx`、`AC-xxx-x`、Given/When/Then、明确不做项；S4 校验同行 `R→AC→T` 映射；S6 校验 `ac-coverage.md` 的 AC 集合与 PRD 对齐；`maintenance` 档可关闭；
-- **profile 分支**：`stage_graph.yaml` 的 `profiles:` 定义 `skip_stages` / `skip_artifacts` / `skip_freezes` / `strict_doc_schema` / `start_stage`，门禁按状态文件的 `profile` 在内存中裁剪，不改写磁盘配置。
+- **profile 分支**：`stage_graph.yaml` 的 `profiles:` 定义 `skip_stages` / `skip_artifacts` / `skip_freezes` / `strict_doc_schema` / `start_stage`，门禁按状态文件的 `profile` 在内存中裁剪，不改写磁盘配置；
+- **冻结检查清单**：阶段可在 `stage_graph.yaml` 声明 `checks:`（固定 argv、不经 shell、禁用 shell 元字符），`approve` / `advance` / `check-exit` 实际执行，失败即阻断；清单摘要随 `freeze` 绑定进 `checks_sha256`，改动清单需 `unfreeze` 后重走；
+- **审核证据绑定**：`review-add` 自动记录报告 `report_sha256` 并打 `evidence_bound` 标记，支持 `--evidence <path>` 重复登记证据文件哈希，可在 `gate_policy.yaml` 配 `required_evidence` 按阶段强制必需证据；报告或证据事后被改，门禁立即失效（升级前的历史审核记录默认静默兼容，配置 `required_evidence` 后需重新登记）；
+- **封闭停止原因**：任何门禁拒绝都输出 `STOP_REASON=<CODE> exit=<N>`，`status --json` 返回结构化缺口、证据与允许的停止原因集合。
+
+### 停止原因与固定退出码
+
+| STOP_REASON | exit | 含义 |
+| --- | --- | --- |
+| `OK` | 0 | 完成条件满足 |
+| `GATE_UNMET` | 1 | 通用门禁未满足 |
+| `ENTRY_MISSING` | 3 | 前置阶段未完成 |
+| `CHECK_FAILED` | 4 | 冻结检查清单执行失败 |
+| `EVIDENCE_INVALID` | 5 | 审核报告/证据缺失或哈希失效 |
+| `REVIEW_BLOCKED` | 6 | 审核结论或阻塞项未通过 |
+| `PENDING_DOC_SYNC` | 7 | 有待同步文档 |
+| `HUMAN_GATE_REQUIRED` | 8 | 人工门需要 `--by user` |
+| `FREEZE_INVALID` | 9 | 冻结文件或检查清单被修改 |
+| `DOC_SCHEMA_INVALID` | 10 | `R→AC→T` 结构校验未通过 |
+| `MISSING_ARTIFACT` | 11 | 阶段产物缺失或为空 |
+
+### 设计取舍
+
+- **不做技能货架**：只维护一条阶段状态机、3 个控制文件与按需模板，不堆「怎么编码/怎么调试」的能力集合；
+- **触发必须确定性**：阶段推进靠 hook 注入 + 写前拦截 + CLI 硬门，不依赖模型根据 skill 描述自行判断「要不要走流程」；
+- **扩展加硬现有门、不加默认功能**：新能力优先做成可选配置（如 `checks` / `required_evidence`），不进入默认主路径。
 
 ## 已知限制
 

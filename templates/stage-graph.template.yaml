@@ -1,6 +1,12 @@
 version: 1
 project_name: {{PROJECT_NAME}}
 profile: {{PROFILE}}
+# 可选：阶段冻结检查清单 checks（固定 argv、不经 shell；approve / advance / check-exit 执行）
+# 填写后需重新 freeze 以绑定 checks_sha256，防止清单被事后改写；示例：
+#   checks:
+#     - "python -m pytest -q"
+#     - ["python", "scripts/check.py", "--strict"]
+# 每次门禁拒绝均输出封闭 STOP_REASON 与固定退出码（见 status --json 的 allowed_stop_reasons）
 loop_stages: [S4, S5, S6, S7, S8]
 profiles:
   standard:
