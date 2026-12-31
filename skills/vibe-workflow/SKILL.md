@@ -11,9 +11,9 @@ description: 带阶段门禁的 Spec 驱动开发流程操作手册。当项目�
 ## 接入与升级（在项目尚未初始化时）
 
 1. 通用安装（从 GitHub 按 tag 装入口，自动探测 WorkBuddy / Claude / Qoder / Cursor）：
-   `python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.2.0 --agent auto`
+   `python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.3.0 --agent auto`
 2. 初始化当前项目（自动识别新/旧项目，零覆盖）：
-   `python ~/.vibe-workflow/cache/1.2.0/scripts/workflow_init.py --auto-detect`
+   `python ~/.vibe-workflow/cache/1.3.0/scripts/workflow_init.py --auto-detect`
 3. 主动查新：`python scripts/workflow_gate.py check-update`（离线不阻断）；
 4. 后续升级：`python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version <版本> --agent auto --force` 后执行 `python ~/.vibe-workflow/cache/<版本去掉v>/scripts/upgrade_workflow.py --to <版本>`；**不自动更新**，显式执行。
 

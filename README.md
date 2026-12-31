@@ -6,11 +6,11 @@
 
 ```bash
 # 1) 安装入口（每台开发机一次；从 GitHub 按 tag 拉取，自动探测已装 Agent）
-curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.2.0/scripts/install.py -o install.py
-python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.2.0 --agent auto
+curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.3.0/scripts/install.py -o install.py
+python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.3.0 --agent auto
 
 # 2) 在目标项目根目录初始化（自动识别新/旧项目，零覆盖）
-python ~/.vibe-workflow/cache/1.2.0/scripts/workflow_init.py --auto-detect
+python ~/.vibe-workflow/cache/1.3.0/scripts/workflow_init.py --auto-detect
 ```
 
 如果第 1 步的 `curl` 在某些网络环境报 TLS 握手失败（如 Windows schannel 无法访问 `raw.githubusercontent.com`），改用下面任一备用方式获取 `install.py`，再执行同一条 `python install.py ...`：
@@ -18,7 +18,7 @@ python ~/.vibe-workflow/cache/1.2.0/scripts/workflow_init.py --auto-detect
 ```bash
 # 备用 A：从 GitHub 仓库页面直接下载 scripts/install.py 到本地
 # 备用 B：从 tag 归档提取（走 codeload，纯 Python）
-python -c "import io,urllib.request,zipfile;u='https://codeload.github.com/Sc2077/vibe-workflow-kit/zip/refs/tags/v1.2.0';z=zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(u).read()));open('install.py','wb').write(z.read(next(n for n in z.namelist() if n.endswith('/scripts/install.py'))))"
+python -c "import io,urllib.request,zipfile;u='https://codeload.github.com/Sc2077/vibe-workflow-kit/zip/refs/tags/v1.3.0';z=zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(u).read()));open('install.py','wb').write(z.read(next(n for n in z.namelist() if n.endswith('/scripts/install.py'))))"
 ```
 
 装了 Skill 的 Agent 里也可以用 `/vibe-workflow init` 触发第 2 步。初始化后项目**自包含**，日常运行只依赖项目内的 `AGENTS.md`、`{隔离目录}/workflow.md` 与 `scripts/workflow_gate.py`，不再需要网络或 GitHub。
@@ -83,10 +83,10 @@ vibe-workflow-kit/
 python scripts/workflow_gate.py check-update
 
 # 2) 拉新 tag 到本机缓存并刷新入口（--force 只覆盖 kit 自己安装的 Skill/规则，Hook 条目仍合并去重）
-python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.2.0 --agent auto --force
+python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.3.0 --agent auto --force
 
 # 3) 升级已接入项目的资产（跟随 .vibe-workflow-state-dir 指针，兼容 project/ 与 workflow-state/）
-python ~/.vibe-workflow/cache/1.2.0/scripts/upgrade_workflow.py --to v1.2.0 --target <项目根>
+python ~/.vibe-workflow/cache/1.3.0/scripts/upgrade_workflow.py --to v1.3.0 --target <项目根>
 ```
 
 `upgrade` 仅替换 kit 自身资产（`scripts/workflow_gate.py`、`workflow/templates/`），升级前备份到 `.vibe-workflow/backups/<旧版本>/`；**不重装入口、不重跑 init、不触碰业务文档与阶段/冻结/审核记录**，支持按备份回滚。

@@ -2,8 +2,8 @@
 """跨 Agent 通用安装器：从 GitHub 按 tag 安装 vibe-workflow-kit 入口。
 
 用法（任何终端、任何 Agent 对话中均可执行）:
-  curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.2.0/scripts/install.py -o install.py
-  python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.2.0 [--agent auto] [--force]
+  curl -fsSL https://raw.githubusercontent.com/Sc2077/vibe-workflow-kit/v1.3.0/scripts/install.py -o install.py
+  python install.py --from https://github.com/Sc2077/vibe-workflow-kit --version v1.3.0 [--agent auto] [--force]
 
 做的事:
   1. 按不可变 tag 下载 kit 到 ~/.vibe-workflow/cache/<version>/（可选 sha256 校验）；
@@ -39,7 +39,7 @@ HOOK_EVENTS = {
 
 
 def parse_args(argv):
-    opts = {"repo": None, "version": "v1.2.0", "agent": "auto", "sha256": None, "target": None, "force": False}
+    opts = {"repo": None, "version": "v1.3.0", "agent": "auto", "sha256": None, "target": None, "force": False}
     i = 0
     while i < len(argv):
         a = argv[i]

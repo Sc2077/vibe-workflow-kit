@@ -28,7 +28,7 @@ TEMPLATES = KIT_ROOT / "templates"
 ADAPTERS = KIT_ROOT / "adapters"
 GATE_SRC = Path(__file__).resolve().parent / "workflow_gate.py"
 VERSION_FILE = KIT_ROOT / "VERSION"
-KIT_VERSION = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.exists() else "1.2.0"
+KIT_VERSION = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.exists() else "1.3.0"
 
 CODE_HINTS = ["src", "app", "backend", "frontend", "web", "lib", "pkg", "server", "client"]
 BUILD_HINTS = ["package.json", "pyproject.toml", "requirements.txt", "pom.xml", "build.gradle", "go.mod", "Cargo.toml"]
